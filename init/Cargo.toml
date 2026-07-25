@@ -9,6 +9,8 @@ license = "GPL-2.0-only"
 nix = { version = "0.30", features = [
     "mount", "signal", "process", "fs", "hostname", "reboot",
 ] }
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }
 
 [profile.release]
 opt-level = "s"

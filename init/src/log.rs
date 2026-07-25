@@ -66,6 +66,12 @@ fn emit(level: &str, msg: &str) {
     }
 }
 
+/// Public accessor for current uptime. Used by main.rs to
+/// print total boot time.
+pub fn uptime() -> f64 {
+    read_uptime()
+}
+
 /// Read system uptime from /proc/uptime.
 /// Returns 0.0 if /proc is not yet mounted (pre-mount logging).
 fn read_uptime() -> f64 {

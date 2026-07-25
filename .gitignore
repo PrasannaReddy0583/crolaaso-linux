@@ -1,0 +1,37 @@
+# ═══════════════════════════════════════════════════════════
+#  Crolaaso Linux — .gitignore
+# ═══════════════════════════════════════════════════════════
+
+# ── Rust build artifacts ──────────────────────────────────
+init/target/
+
+# ── Kernel source & build artifacts ──────────────────────
+# The kernel source tree is ~1.5 GB. We track only the
+# defconfig and Crolaaso-specific config overlay, not the
+# full source. Clone linux-6.15.4 from kernel.org.
+kernel/linux-6.15.4/
+kernel/busybox-1.37.0/
+
+# ── Source tarballs ───────────────────────────────────────
+kernel/*.tar.*
+
+# ── Generated filesystem images ──────────────────────────
+kernel/rootfs/
+kernel/rootfs-real/
+kernel/initramfs.cpio.gz
+
+# ── Docs (internal working notes, not shipped) ───────────
+docs/
+
+# ── Editor & IDE scratch files ───────────────────────────
+saved_conversations/
+compositor/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ── OS junk ──────────────────────────────────────────────
+.DS_Store
+Thumbs.db

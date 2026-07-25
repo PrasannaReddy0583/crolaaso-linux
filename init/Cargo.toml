@@ -1,0 +1,17 @@
+[package]
+name = "crolaaso-init"
+version = "0.1.0"
+edition = "2024"
+description = "PID 1 init system for Crolaaso Linux"
+license = "GPL-2.0-only"
+
+[dependencies]
+nix = { version = "0.30", features = [
+    "mount", "signal", "process", "fs", "hostname", "reboot",
+] }
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = true
+panic = "abort"

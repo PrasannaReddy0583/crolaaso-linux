@@ -4,6 +4,7 @@
 
 # ── Rust build artifacts ──────────────────────────────────
 init/target/
+procmgr/target/
 
 # ── Kernel source & build artifacts ──────────────────────
 # The kernel source tree is ~1.5 GB. We track only the

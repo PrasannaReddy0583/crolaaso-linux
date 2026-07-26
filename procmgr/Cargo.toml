@@ -1,0 +1,17 @@
+[package]
+name = "crolaaso-procmgr"
+version = "0.1.0"
+edition = "2024"
+description = "Process manager daemon for Crolaaso Linux"
+license = "GPL-2.0-only"
+
+[dependencies]
+nix = { version = "0.30", features = ["process", "signal", "fs", "poll"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = true
+panic = "abort"

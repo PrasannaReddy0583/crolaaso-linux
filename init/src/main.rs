@@ -28,8 +28,6 @@ mod shutdown;
 mod sysctl;
 
 use std::ffi::CString;
-use std::os::fd::FromRawFd;
-use std::os::fd::OwnedFd;
 use std::time::Duration;
 
 use nix::fcntl::{OFlag, open};
@@ -111,6 +109,20 @@ fn main() {
     // primary interactive surface.
     let mut shell_pid = spawn_shell();
 
+    // PID 1 must NOT hold the console's stdin open — if it does,
+    // the supervisor loop's waitpid/sleep cycle will compete with
+    // the shell for input characters. Redirect PID 1's stdin to
+    // /dev/null so only the shell child reads from the console.
+    unsafe {
+        if let Ok(devnull) = open(c"/dev/null", OFlag::O_RDONLY, Mode::empty()) {
+            let raw = std::os::fd::IntoRawFd::into_raw_fd(devnull);
+            libc::dup2(raw, 0);
+            if raw > 2 {
+                libc::close(raw);
+            }
+        }
+    }
+
     // ── Stage 10: Supervisor loop ────────────────────────
     //
     // Four responsibilities:
@@ -157,22 +169,40 @@ fn main() {
 
 /// Fork a child process and execute /bin/sh attached to /dev/console.
 ///
-/// The child calls setsid() to create a new session so Ctrl+C
-/// targets the shell, not PID 1.
+/// The child calls setsid() to create a new session, then opens
+/// /dev/console and makes it the controlling terminal via TIOCSCTTY.
+/// This gives the shell proper job control (Ctrl+C, Ctrl+Z).
+///
+/// Uses raw libc::dup2() instead of nix's OwnedFd-based dup2()
+/// because OwnedFd takes ownership of the fd and closes it when
+/// dropped — which would close stdin/stdout/stderr before execve.
 fn spawn_shell() -> Pid {
     match unsafe { fork() } {
         Ok(ForkResult::Child) => {
+            // Create a new session. The child becomes session leader
+            // with no controlling terminal (we'll set one below).
             let _ = setsid();
 
-            // Wire stdin/stdout/stderr to the console.
-            if let Ok(console) = open(c"/dev/console", OFlag::O_RDWR, Mode::empty()) {
+            // Open /dev/console for interactive I/O.
+            // Falls back to /dev/ttyS0 for QEMU -nographic mode.
+            let console_fd = open_console();
+            if console_fd >= 0 {
                 unsafe {
-                    let mut fd0 = OwnedFd::from_raw_fd(0);
-                    let mut fd1 = OwnedFd::from_raw_fd(1);
-                    let mut fd2 = OwnedFd::from_raw_fd(2);
-                    let _ = nix::unistd::dup2(&console, &mut fd0);
-                    let _ = nix::unistd::dup2(&console, &mut fd1);
-                    let _ = nix::unistd::dup2(&console, &mut fd2);
+                    // Replace stdin (0), stdout (1), stderr (2) with
+                    // the console fd. Raw dup2 doesn't take ownership.
+                    libc::dup2(console_fd, 0);
+                    libc::dup2(console_fd, 1);
+                    libc::dup2(console_fd, 2);
+
+                    // Close the original fd if it's not 0, 1, or 2.
+                    if console_fd > 2 {
+                        libc::close(console_fd);
+                    }
+
+                    // Set this terminal as the controlling terminal
+                    // for the new session. TIOCSCTTY = 0x540E.
+                    // Arg 0 = steal the terminal even if already owned.
+                    libc::ioctl(0, 0x540E, 0);
                 }
             }
 
@@ -195,6 +225,18 @@ fn spawn_shell() -> Pid {
             halt();
         }
     }
+}
+
+/// Open the console device. Tries /dev/console first (works on
+/// real hardware), then /dev/ttyS0 (QEMU -nographic mode).
+/// Returns the raw fd, or -1 on failure.
+fn open_console() -> i32 {
+    for path in &[c"/dev/console", c"/dev/ttyS0", c"/dev/tty0"] {
+        if let Ok(fd) = open(*path, OFlag::O_RDWR, Mode::empty()) {
+            return std::os::fd::IntoRawFd::into_raw_fd(fd);
+        }
+    }
+    -1
 }
 
 // ─── Emergency Shell ─────────────────────────────────────
@@ -235,14 +277,16 @@ fn emergency_shell(services: &[service::Service]) {
     match unsafe { fork() } {
         Ok(ForkResult::Child) => {
             let _ = setsid();
-            if let Ok(console) = open(c"/dev/console", OFlag::O_RDWR, Mode::empty()) {
+            let console_fd = open_console();
+            if console_fd >= 0 {
                 unsafe {
-                    let mut fd0 = OwnedFd::from_raw_fd(0);
-                    let mut fd1 = OwnedFd::from_raw_fd(1);
-                    let mut fd2 = OwnedFd::from_raw_fd(2);
-                    let _ = nix::unistd::dup2(&console, &mut fd0);
-                    let _ = nix::unistd::dup2(&console, &mut fd1);
-                    let _ = nix::unistd::dup2(&console, &mut fd2);
+                    libc::dup2(console_fd, 0);
+                    libc::dup2(console_fd, 1);
+                    libc::dup2(console_fd, 2);
+                    if console_fd > 2 {
+                        libc::close(console_fd);
+                    }
+                    libc::ioctl(0, 0x540E, 0);
                 }
             }
 

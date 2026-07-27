@@ -31,8 +31,6 @@
 
 use std::ffi::CString;
 use std::fs;
-use std::os::fd::FromRawFd;
-use std::os::fd::OwnedFd;
 use std::time::Instant;
 
 use nix::fcntl::{OFlag, open};
@@ -282,6 +280,17 @@ pub fn handle_exit(services: &mut [Service], pid: Pid) -> bool {
 ///   4. Drops privileges if user/group is specified
 ///   5. Replaces itself with the service binary (execve)
 fn start_one(svc: &mut Service) {
+    // Don't attempt to start services whose binary doesn't exist.
+    // This is common during early development / first boot when
+    // service daemons haven't been compiled yet.
+    if !std::path::Path::new(&svc.exec).exists() {
+        log::warn(&format!(
+            "{}: binary not found: {} — skipping",
+            svc.name, svc.exec
+        ));
+        return;
+    }
+
     let exec_c = match CString::new(svc.exec.as_str()) {
         Ok(c) => c,
         Err(_) => {
@@ -483,12 +492,19 @@ fn drop_privileges(uid: u32, gid: u32, service_name: &str) {
 ///
 /// This captures daemon output for debugging. Log files are
 /// opened in append mode so restarts don't lose previous output.
+///
+/// Uses raw libc::dup2() instead of nix's OwnedFd-based dup2()
+/// because OwnedFd takes ownership and closes the fd when dropped,
+/// which would destroy the redirected fds before execve.
 fn redirect_stdio(log_path: &str) {
     // stdin → /dev/null
     if let Ok(devnull) = open(c"/dev/null", OFlag::O_RDWR, Mode::empty()) {
+        let raw = std::os::fd::IntoRawFd::into_raw_fd(devnull);
         unsafe {
-            let mut fd0 = OwnedFd::from_raw_fd(0);
-            let _ = nix::unistd::dup2(&devnull, &mut fd0);
+            libc::dup2(raw, 0);
+            if raw > 2 {
+                libc::close(raw);
+            }
         }
     }
 
@@ -502,23 +518,22 @@ fn redirect_stdio(log_path: &str) {
         Err(_) => return,
     };
 
-    match open(log_cpath.as_c_str(), log_flags, log_mode) {
-        Ok(log_fd) => unsafe {
-            let mut fd1 = OwnedFd::from_raw_fd(1);
-            let mut fd2 = OwnedFd::from_raw_fd(2);
-            let _ = nix::unistd::dup2(&log_fd, &mut fd1);
-            let _ = nix::unistd::dup2(&log_fd, &mut fd2);
-        },
+    let log_raw = match open(log_cpath.as_c_str(), log_flags, log_mode) {
+        Ok(fd) => std::os::fd::IntoRawFd::into_raw_fd(fd),
         Err(_) => {
             // Fall back to /dev/null for stdout/stderr.
-            if let Ok(devnull) = open(c"/dev/null", OFlag::O_RDWR, Mode::empty()) {
-                unsafe {
-                    let mut fd1 = OwnedFd::from_raw_fd(1);
-                    let mut fd2 = OwnedFd::from_raw_fd(2);
-                    let _ = nix::unistd::dup2(&devnull, &mut fd1);
-                    let _ = nix::unistd::dup2(&devnull, &mut fd2);
-                }
+            match open(c"/dev/null", OFlag::O_RDWR, Mode::empty()) {
+                Ok(fd) => std::os::fd::IntoRawFd::into_raw_fd(fd),
+                Err(_) => return,
             }
+        }
+    };
+
+    unsafe {
+        libc::dup2(log_raw, 1);
+        libc::dup2(log_raw, 2);
+        if log_raw > 2 {
+            libc::close(log_raw);
         }
     }
 }

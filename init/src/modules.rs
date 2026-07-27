@@ -167,20 +167,38 @@ fn load_module(name: &str) -> bool {
 ///
 /// This is the same mechanism that udev uses during early boot.
 /// Since Crolaaso doesn't run udevd (yet), we trigger it manually.
+///
+/// Skipped entirely if /lib/modules doesn't exist — there are no
+/// loadable modules, so triggering uevents would be wasted I/O.
 fn trigger_coldplug() {
+    // No modules directory means the kernel was compiled with
+    // all drivers built-in (=y). Nothing to load.
+    if !Path::new("/lib/modules").exists() {
+        log::warn("No /lib/modules — skipping coldplug");
+        return;
+    }
+
     let mut count: u32 = 0;
-    walk_uevents(Path::new("/sys/devices"), &mut count);
+    walk_uevents(Path::new("/sys/devices"), &mut count, 0);
 
     if count > 0 {
         log::ok(&format!("Coldplug: triggered {} device uevents", count));
     }
 }
 
+/// Maximum depth for sysfs walk. Prevents runaway recursion
+/// into deeply nested virtual device hierarchies.
+const MAX_UEVENT_DEPTH: u32 = 12;
+
 /// Recursively walk a sysfs subtree, writing "add" to every
 /// uevent file found. Errors are silently ignored — sysfs
 /// contains many files that are read-only or otherwise
 /// not writable, and that's expected.
-fn walk_uevents(dir: &Path, count: &mut u32) {
+fn walk_uevents(dir: &Path, count: &mut u32, depth: u32) {
+    if depth > MAX_UEVENT_DEPTH {
+        return;
+    }
+
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
@@ -190,7 +208,7 @@ fn walk_uevents(dir: &Path, count: &mut u32) {
         let path = entry.path();
 
         if path.is_dir() {
-            walk_uevents(&path, count);
+            walk_uevents(&path, count, depth + 1);
         } else if path.file_name().is_some_and(|n| n == "uevent") {
             // Writing "add" to a uevent file tells the kernel to
             // re-emit the ADD event for this device, which triggers

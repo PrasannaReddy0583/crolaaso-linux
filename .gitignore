@@ -21,6 +21,11 @@ kernel/rootfs/
 kernel/rootfs-real/
 kernel/initramfs.cpio.gz
 
+# ── Service build artifacts ──────────────────────────────
+services/_sources/
+services/_staging/
+services/_rootfs/
+
 # ── Docs (internal working notes, not shipped) ───────────
 docs/
 

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# chronyd — NTP time synchronization daemon.
+#
+# Keeps the system clock accurate by syncing with internet
+# time servers. Essential because HTTPS certificate validation
+# and filesystem timestamps depend on correct time.
+#
+# Standalone — no D-Bus or other service dependencies.
+# Background tier because time sync is important but not
+# latency-sensitive.
+
+[service]
+name = "chronyd"
+exec = "/usr/libexec/chronyd"
+args = ["-d"]
+restart = true
+cgroup = "background"
+
+[dependencies]
+needs = []

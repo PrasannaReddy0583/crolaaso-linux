@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# crolaaso-procmgr — Process manager daemon.
+#
+# Manages application lifecycle, cgroup placement, App Nap
+# (focus-based CPU throttling), resource monitoring, and
+# OOM handling. Communicates with the compositor via Unix
+# socket at /run/crolaaso/procmgr.sock.
+#
+# No D-Bus dependency — uses its own Unix socket protocol.
+# Interactive tier because it directly affects app responsiveness.
+
+[service]
+name = "procmgr"
+exec = "/usr/bin/crolaaso-procmgr"
+args = []
+restart = true
+cgroup = "interactive"
+
+[dependencies]
+needs = []

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# seatd — Seat management daemon.
+#
+# Grants exclusive GPU (/dev/dri/card*) and input device
+# (/dev/input/event*) access to the compositor without
+# requiring the compositor to run as root.
+#
+# The -g flag specifies which Unix group can connect.
+# Users in the "seat" group (GID 98) can claim the seat.
+
+[service]
+name = "seatd"
+exec = "/usr/libexec/seatd"
+args = ["-g", "seat"]
+restart = true
+cgroup = "critical"
+
+[dependencies]
+needs = []

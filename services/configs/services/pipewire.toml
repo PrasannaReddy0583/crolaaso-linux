@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# PipeWire — Low-latency audio and video server.
+#
+# Replaces PulseAudio and JACK. Handles audio mixing,
+# routing, and hardware access. Apps connect via its
+# native protocol or the PulseAudio compatibility layer.
+#
+# Requires D-Bus for service registration and policy
+# communication with WirePlumber.
+
+[service]
+name = "pipewire"
+exec = "/usr/libexec/pipewire"
+args = []
+restart = true
+cgroup = "critical"
+
+[dependencies]
+needs = ["dbus"]

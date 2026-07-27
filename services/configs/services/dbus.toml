@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# D-Bus message bus — Inter-process communication backbone.
+#
+# Starts first (no dependencies). seatd, pipewire, iwd, and
+# wireplumber all require D-Bus to register their service names
+# and receive method calls.
+#
+# Runs as root to manage the system bus. Listens on
+# /run/dbus/system_bus_socket.
+
+[service]
+name = "dbus"
+exec = "/usr/libexec/dbus-daemon"
+args = ["--system", "--nofork", "--nopidfile"]
+restart = true
+cgroup = "critical"
+
+[dependencies]
+needs = []

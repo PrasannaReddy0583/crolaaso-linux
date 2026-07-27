@@ -1,0 +1,12 @@
+# Crolaaso Linux — Filesystem mount table.
+#
+# Virtual filesystems (proc, sys, dev, tmp, run) are mounted
+# by crolaaso-init directly in mount.rs, NOT from this file.
+#
+# This file defines persistent storage mounts.
+# Replace PARTUUID values with your actual partition UUIDs.
+# Find them with: blkid /dev/nvme0n1p*
+#
+# <device>                          <mount>  <type>  <options>              <dump> <pass>
+PARTUUID=XXXXXXXX-XXXX-XXXX-root   /        ext4    rw,relatime,errors=remount-ro  0  1
+PARTUUID=XXXXXXXX-XXXX-XXXX-esp    /boot    vfat    rw,umask=0077,fmask=0077       0  2

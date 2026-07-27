@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# WirePlumber — PipeWire session and policy manager.
+#
+# Decides audio routing: which app connects to which output,
+# what happens when headphones are plugged in, volume
+# defaults, and stream prioritization.
+#
+# Must start after PipeWire (it connects to PipeWire's
+# native protocol) and D-Bus (for policy communication).
+
+[service]
+name = "wireplumber"
+exec = "/usr/libexec/wireplumber"
+args = []
+restart = true
+cgroup = "interactive"
+
+[dependencies]
+needs = ["dbus", "pipewire"]

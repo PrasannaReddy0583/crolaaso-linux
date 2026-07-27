@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Crolaaso Linux — Master system configuration.
+#
+# Read by crolaaso-init at boot for hostname, timezone,
+# and kernel tuning. Read by the compositor for display
+# and input preferences.
+
+[system]
+hostname = "crolaaso-linux"
+timezone = "UTC"
+locale   = "en_US.UTF-8"
+keymap   = "us"
+
+[network]
+dns             = ["1.1.1.1", "8.8.8.8"]
+hostname_method = "static"
+
+[display]
+# Populated when compositor is implemented.
+# dpi = 96
+# scale = 1.0

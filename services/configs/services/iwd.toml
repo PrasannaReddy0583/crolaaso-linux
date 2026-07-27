@@ -6,6 +6,10 @@
 # and roaming. Replaces wpa_supplicant with a smaller,
 # faster, more secure implementation.
 #
+# MUST run as root: requires CAP_NET_ADMIN for the nl80211
+# kernel interface (creating/destroying virtual interfaces,
+# scanning, association). Cannot drop privileges.
+#
 # Stores saved network credentials in /var/lib/iwd/.
 # Requires D-Bus for its control API (iwctl commands).
 
@@ -15,6 +19,9 @@ exec = "/usr/libexec/iwd"
 args = []
 restart = true
 cgroup = "interactive"
+user = "root"
+group = "root"
+env = []
 
 [dependencies]
 needs = ["dbus"]

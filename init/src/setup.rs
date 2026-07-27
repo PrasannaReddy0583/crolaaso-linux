@@ -129,6 +129,56 @@ pub fn create_cgroup_tiers() {
     write_file(&cpu_max, "5000 100000");
 }
 
+// ─── Runtime Directories ─────────────────────────────────
+
+/// Create directories on tmpfs that services expect at startup.
+///
+/// /run is a tmpfs that's empty after each boot. Services need
+/// specific directories to exist before they can create their
+/// socket files and PID files.
+pub fn create_runtime_dirs() {
+    // XDG_RUNTIME_DIR for the session user (UID 1000).
+    // PipeWire and WirePlumber refuse to start without this.
+    // Mode 700 + owned by user:user per the XDG Base Directory spec.
+    create_owned_dir("/run/user/1000", 1000, 1000, 0o700);
+
+    // procmgr Unix socket directory.
+    create_owned_dir("/run/crolaaso", 0, 0, 0o755);
+
+    // D-Bus system bus socket directory.
+    create_owned_dir("/run/dbus", 0, 0, 0o755);
+
+    // Service log directory (on persistent storage, not tmpfs,
+    // but create it here in case /var/log doesn't exist yet).
+    let _ = fs::create_dir_all("/var/log/services");
+
+    log::ok("Runtime directories created");
+}
+
+/// Create a directory with specific ownership and permissions.
+/// Uses chown() syscall to set owner. Errors are logged but
+/// never halt the boot.
+fn create_owned_dir(path: &str, uid: u32, gid: u32, mode: u32) {
+    if let Err(e) = fs::create_dir_all(path) {
+        log::warn(&format!("mkdir {} failed: {}", path, e));
+        return;
+    }
+
+    // Set ownership.
+    let uid_nix = nix::unistd::Uid::from_raw(uid);
+    let gid_nix = nix::unistd::Gid::from_raw(gid);
+    if let Err(e) = nix::unistd::chown(path, Some(uid_nix), Some(gid_nix)) {
+        log::warn(&format!("chown {} to {}:{} failed: {}", path, uid, gid, e));
+    }
+
+    // Set permissions.
+    use std::os::unix::fs::PermissionsExt;
+    let perms = std::fs::Permissions::from_mode(mode);
+    if let Err(e) = fs::set_permissions(path, perms) {
+        log::warn(&format!("chmod {} to {:o} failed: {}", path, mode, e));
+    }
+}
+
 // ─── File I/O Helpers ────────────────────────────────────
 
 /// Read up to `max` bytes from a file into a heap-allocated String.

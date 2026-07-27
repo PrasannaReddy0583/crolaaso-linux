@@ -91,7 +91,13 @@ fn main() {
     // shutdown requests during service startup are caught.
     shutdown::install_signal_handlers();
 
-    // ── Stage 8: Services ────────────────────────────────
+    // ── Stage 8: Runtime directories ─────────────────────
+    //
+    // Create directories that services expect at startup.
+    // These live on tmpfs (/run) and must be recreated each boot.
+    setup::create_runtime_dirs();
+
+    // ── Stage 9: Services ────────────────────────────────
     //
     // Load TOML configs from /etc/crolaaso/services/ and
     // start each service in dependency order.

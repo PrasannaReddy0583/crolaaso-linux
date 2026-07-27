@@ -7,15 +7,22 @@
 # OOM handling. Communicates with the compositor via Unix
 # socket at /run/crolaaso/procmgr.sock.
 #
+# MUST run as root: requires write access to /sys/fs/cgroup/
+# for moving processes between tiers and setting memory limits.
+# Also needs to send SIGSTOP/SIGCONT/SIGTERM to any process.
+#
 # No D-Bus dependency — uses its own Unix socket protocol.
-# Interactive tier because it directly affects app responsiveness.
+# Critical tier because system stability depends on it.
 
 [service]
 name = "procmgr"
 exec = "/usr/bin/crolaaso-procmgr"
 args = []
 restart = true
-cgroup = "interactive"
+cgroup = "critical"
+user = "root"
+group = "root"
+env = ["CROLAASO_SOCKET=/run/crolaaso/procmgr.sock"]
 
 [dependencies]
 needs = []

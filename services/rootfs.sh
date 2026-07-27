@@ -240,11 +240,49 @@ assemble() {
     install_file "${CONFIGS}/system/chrony.conf"  "${OUTPUT}/etc/chrony.conf"          644
     log_ok "System configs installed"
 
-    # ── 7. D-Bus configuration ────────────────────────────
+    # ── 7. Kernel module loading config ───────────────────
+    log_info "Installing module and sysctl configs..."
+
+    make_dir "${OUTPUT}/etc/modules-load.d" 755
+    make_dir "${OUTPUT}/etc/sysctl.d" 755
+
+    for conf_file in "${CONFIGS}/system/modules-load.d/"*.conf; do
+        if [ -f "${conf_file}" ]; then
+            local name
+            name="$(basename "${conf_file}")"
+            install_file "${conf_file}" "${OUTPUT}/etc/modules-load.d/${name}" 644
+        fi
+    done
+
+    for conf_file in "${CONFIGS}/system/sysctl.d/"*.conf; do
+        if [ -f "${conf_file}" ]; then
+            local name
+            name="$(basename "${conf_file}")"
+            install_file "${conf_file}" "${OUTPUT}/etc/sysctl.d/${name}" 644
+        fi
+    done
+    log_ok "Module and sysctl configs installed"
+
+    # ── 8. D-Bus configuration ────────────────────────────
     install_file "${CONFIGS}/dbus/system.conf" "${OUTPUT}/usr/share/dbus-1/system.conf" 644
     log_ok "D-Bus config installed"
 
-    # ── 8. Permissions audit ──────────────────────────────
+    # ── 9. Additional BusyBox applets for Phase B ─────────
+    # modprobe symlink is needed by modules.rs for loading
+    # kernel modules. BusyBox provides a modprobe applet.
+    if [ -f "${OUTPUT}/usr/bin/busybox" ]; then
+        if ! $DRY_RUN; then
+            ln -sf busybox "${OUTPUT}/usr/bin/modprobe"
+            ln -sf busybox "${OUTPUT}/usr/bin/insmod"
+            ln -sf busybox "${OUTPUT}/usr/bin/rmmod"
+            ln -sf busybox "${OUTPUT}/usr/bin/lsmod"
+            ln -sf busybox "${OUTPUT}/usr/bin/depmod"
+            ln -sf busybox "${OUTPUT}/usr/bin/login"
+        fi
+        log_ok "Module management symlinks created"
+    fi
+
+    # ── 10. Permissions audit ─────────────────────────────
     log_info "Setting final permissions..."
 
     if ! $DRY_RUN; then

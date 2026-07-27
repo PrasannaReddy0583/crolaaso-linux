@@ -6,6 +6,10 @@
 # routing, and hardware access. Apps connect via its
 # native protocol or the PulseAudio compatibility layer.
 #
+# Runs as the session user (user:1000, group:1000).
+# PipeWire does NOT need root — it accesses audio devices
+# through the seatd session, not by opening /dev/ directly.
+#
 # Requires D-Bus for service registration and policy
 # communication with WirePlumber.
 
@@ -15,6 +19,9 @@ exec = "/usr/libexec/pipewire"
 args = []
 restart = true
 cgroup = "critical"
+user = "user"
+group = "user"
+env = ["XDG_RUNTIME_DIR=/run/user/1000"]
 
 [dependencies]
 needs = ["dbus"]

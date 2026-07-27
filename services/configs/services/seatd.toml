@@ -8,6 +8,9 @@
 #
 # The -g flag specifies which Unix group can connect.
 # Users in the "seat" group (GID 98) can claim the seat.
+#
+# MUST run as root: opens /dev/dri/* and /dev/input/*
+# device nodes which require root or the video/input groups.
 
 [service]
 name = "seatd"
@@ -15,6 +18,9 @@ exec = "/usr/libexec/seatd"
 args = ["-g", "seat"]
 restart = true
 cgroup = "critical"
+user = "root"
+group = "root"
+env = ["SEATD_LOGLEVEL=info"]
 
 [dependencies]
 needs = []

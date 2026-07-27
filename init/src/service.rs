@@ -15,9 +15,19 @@
 //   args = ["-g", "seat"]
 //   restart = true
 //   cgroup = "critical"
+//   user = "root"
+//   group = "root"
+//   env = ["SEATD_LOGLEVEL=info"]
 //
 //   [dependencies]
 //   needs = []
+//
+// Privilege dropping:
+//   Services that don't need root should specify a non-root
+//   user/group. After fork() and before exec(), init drops
+//   privileges by calling setgid() then setuid(). This follows
+//   the standard UNIX security practice: set group first
+//   (requires root), then set user (drops root permanently).
 
 use std::ffi::CString;
 use std::fs;
@@ -39,6 +49,11 @@ const SERVICE_DIR: &str = "/etc/crolaaso/services";
 const MAX_CRASHES: u32 = 5;
 const CRASH_WINDOW_SECS: u64 = 60;
 
+/// Per-service log directory. Each service gets its own log file
+/// at /var/log/services/<name>.log for debugging without needing
+/// to watch the console.
+const SERVICE_LOG_DIR: &str = "/var/log/services";
+
 // ─── Data Structures ─────────────────────────────────────
 
 /// Runtime state for a supervised service.
@@ -47,8 +62,11 @@ pub struct Service {
     exec: String,
     args: Vec<String>,
     restart: bool,
-    cgroup: String,
+    pub cgroup: String,
     needs: Vec<String>,
+    user: Option<String>,
+    group: Option<String>,
+    environment: Vec<String>,
     pub pid: Option<Pid>,
     crash_times: Vec<Instant>,
 }
@@ -70,6 +88,18 @@ struct ServiceDef {
     restart: bool,
     #[serde(default = "default_cgroup")]
     cgroup: String,
+    /// Unix username to run the service as. If omitted, runs as root.
+    /// Privilege is dropped after fork(), before exec().
+    #[serde(default)]
+    user: Option<String>,
+    /// Unix group to run the service as. If omitted, uses the
+    /// primary group of the specified user, or root.
+    #[serde(default)]
+    group: Option<String>,
+    /// Extra environment variables passed to the service.
+    /// Format: ["KEY=value", "OTHER_KEY=other_value"]
+    #[serde(default)]
+    env: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +118,9 @@ fn default_cgroup() -> String {
 /// Returns an empty vec if the directory doesn't exist (which is
 /// normal during early development before services are installed).
 pub fn load_all() -> Vec<Service> {
+    // Create per-service log directory.
+    let _ = fs::create_dir_all(SERVICE_LOG_DIR);
+
     let entries = match fs::read_dir(SERVICE_DIR) {
         Ok(e) => e,
         Err(_) => {
@@ -131,6 +164,9 @@ pub fn load_all() -> Vec<Service> {
             restart: config.service.restart,
             cgroup: config.service.cgroup,
             needs,
+            user: config.service.user,
+            group: config.service.group,
+            environment: config.service.env,
             pid: None,
             crash_times: Vec::new(),
         });
@@ -238,6 +274,13 @@ pub fn handle_exit(services: &mut [Service], pid: Pid) -> bool {
 // ─── Internals ───────────────────────────────────────────
 
 /// Fork and exec a single service binary.
+///
+/// The child process:
+///   1. Creates a new session (setsid)
+///   2. Redirects stdout/stderr to /var/log/services/<name>.log
+///   3. Assigns itself to the appropriate cgroup tier
+///   4. Drops privileges if user/group is specified
+///   5. Replaces itself with the service binary (execve)
 fn start_one(svc: &mut Service) {
     let exec_c = match CString::new(svc.exec.as_str()) {
         Ok(c) => c,
@@ -255,42 +298,227 @@ fn start_one(svc: &mut Service) {
             argv_c.push(c);
         }
     }
-    let envp: [CString; 0] = [];
+
+    // Build environment: service-specific vars + system defaults.
+    let mut envp_c: Vec<CString> = Vec::new();
+    // System defaults that every service needs.
+    if let Ok(c) = CString::new("PATH=/usr/bin:/bin") {
+        envp_c.push(c);
+    }
+    if let Ok(c) = CString::new("HOME=/") {
+        envp_c.push(c);
+    }
+    // Service-specific environment variables from TOML.
+    for env_var in &svc.environment {
+        if let Ok(c) = CString::new(env_var.as_str()) {
+            envp_c.push(c);
+        }
+    }
+
+    // Resolve user/group to numeric UID/GID before fork.
+    // This avoids doing /etc/passwd parsing in the child.
+    let uid_gid = resolve_credentials(&svc.user, &svc.group, &svc.name);
 
     match unsafe { fork() } {
         Ok(ForkResult::Child) => {
-            // New session to isolate from PID 1's terminal.
+            // ── Step 1: New session ──────────────────────
             let _ = setsid();
 
-            // Redirect stdio to /dev/null for daemons.
-            if let Ok(devnull) = open(c"/dev/null", OFlag::O_RDWR, Mode::empty()) {
-                unsafe {
-                    let mut fd0 = OwnedFd::from_raw_fd(0);
-                    let mut fd1 = OwnedFd::from_raw_fd(1);
-                    let mut fd2 = OwnedFd::from_raw_fd(2);
-                    let _ = nix::unistd::dup2(&devnull, &mut fd0);
-                    let _ = nix::unistd::dup2(&devnull, &mut fd1);
-                    let _ = nix::unistd::dup2(&devnull, &mut fd2);
-                }
-            }
+            // ── Step 2: Redirect stdio to log file ──────
+            //
+            // stdin goes to /dev/null (daemons don't read stdin).
+            // stdout and stderr go to per-service log files
+            // so we can diagnose startup failures.
+            let log_path = format!("{}/{}.log", SERVICE_LOG_DIR, svc.name);
+            redirect_stdio(&log_path);
 
-            // Assign to cgroup tier before exec.
+            // ── Step 3: Assign to cgroup tier ───────────
             let cgroup_procs = format!("/sys/fs/cgroup/crolaaso/{}/cgroup.procs", svc.cgroup);
             let _ = fs::write(&cgroup_procs, format!("{}", nix::unistd::getpid()));
 
-            // Replace process image.
-            let _ = execve(&exec_c, &argv_c, &envp);
+            // ── Step 4: Drop privileges ─────────────────
+            //
+            // MUST happen after cgroup assignment (writing to
+            // cgroup.procs requires root) and before exec().
+            // Order: setgroups → setgid → setuid.
+            // Once setuid() drops root, it cannot be regained.
+            if let Some((uid, gid)) = uid_gid {
+                drop_privileges(uid, gid, &svc.name);
+            }
+
+            // ── Step 5: Replace process image ───────────
+            let _ = execve(&exec_c, &argv_c, &envp_c);
             std::process::exit(127);
         }
         Ok(ForkResult::Parent { child }) => {
             svc.pid = Some(child);
+            let user_label = svc.user.as_deref().unwrap_or("root");
             log::ok(&format!(
-                "{} started (PID {}, cgroup={})",
-                svc.name, child, svc.cgroup
+                "{} started (PID {}, cgroup={}, user={})",
+                svc.name, child, svc.cgroup, user_label
             ));
         }
         Err(e) => {
             log::error(&format!("{}: fork failed: {}", svc.name, e));
+        }
+    }
+}
+
+// ─── Privilege Dropping ──────────────────────────────────
+
+/// Resolve username and groupname to numeric UID and GID.
+///
+/// Parses /etc/passwd and /etc/group manually instead of using
+/// libc getpwnam() because:
+///   1. We're a static binary — no NSS module loading.
+///   2. /etc/passwd is the only source of user data on Crolaaso.
+///   3. Avoids undefined behavior from mixed glibc/musl linking.
+///
+/// Returns None if user is "root" or not specified (no privilege
+/// drop needed).
+fn resolve_credentials(
+    user: &Option<String>,
+    group: &Option<String>,
+    service_name: &str,
+) -> Option<(u32, u32)> {
+    let username = match user {
+        Some(u) if u != "root" => u,
+        _ => return None, // Running as root — no drop needed.
+    };
+
+    // Parse /etc/passwd to find UID and default GID.
+    // Format: name:x:uid:gid:gecos:home:shell
+    let uid_gid = parse_passwd(username);
+    let (uid, default_gid) = match uid_gid {
+        Some(pair) => pair,
+        None => {
+            log::error(&format!(
+                "{}: user '{}' not found in /etc/passwd — running as root",
+                service_name, username
+            ));
+            return None;
+        }
+    };
+
+    // Use explicit group if specified, otherwise the user's primary group.
+    let gid = match group {
+        Some(g) => parse_group(g).unwrap_or_else(|| {
+            log::warn(&format!(
+                "{}: group '{}' not found, using user's primary group",
+                service_name, g
+            ));
+            default_gid
+        }),
+        None => default_gid,
+    };
+
+    Some((uid, gid))
+}
+
+/// Parse /etc/passwd for a username, returning (uid, gid).
+fn parse_passwd(username: &str) -> Option<(u32, u32)> {
+    let content = fs::read_to_string("/etc/passwd").ok()?;
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() >= 4 && fields[0] == username {
+            let uid: u32 = fields[2].parse().ok()?;
+            let gid: u32 = fields[3].parse().ok()?;
+            return Some((uid, gid));
+        }
+    }
+    None
+}
+
+/// Parse /etc/group for a groupname, returning GID.
+fn parse_group(groupname: &str) -> Option<u32> {
+    let content = fs::read_to_string("/etc/group").ok()?;
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() >= 3 && fields[0] == groupname {
+            return fields[2].parse().ok();
+        }
+    }
+    None
+}
+
+/// Drop privileges to the specified UID and GID.
+///
+/// Order matters critically:
+///   1. setgroups([gid]) — clear supplementary groups
+///   2. setgid(gid)      — set primary group (requires root)
+///   3. setuid(uid)       — drop root (irreversible)
+///
+/// After step 3, the process cannot regain root privileges.
+/// This is the standard UNIX privilege drop sequence used by
+/// Apache, nginx, sshd, and every secure daemon.
+fn drop_privileges(uid: u32, gid: u32, service_name: &str) {
+    use nix::unistd::{Gid, Uid, setgid, setgroups, setuid};
+
+    let gid_nix = Gid::from_raw(gid);
+    let uid_nix = Uid::from_raw(uid);
+
+    // Step 1: Clear supplementary groups.
+    if let Err(e) = setgroups(&[gid_nix]) {
+        log::warn(&format!("{}: setgroups failed: {}", service_name, e));
+    }
+
+    // Step 2: Set primary group (must happen while still root).
+    if let Err(e) = setgid(gid_nix) {
+        log::error(&format!("{}: setgid({}) failed: {}", service_name, gid, e));
+        return; // Don't continue — running with wrong group is unsafe.
+    }
+
+    // Step 3: Drop root permanently (irreversible).
+    if let Err(e) = setuid(uid_nix) {
+        log::error(&format!("{}: setuid({}) failed: {}", service_name, uid, e));
+        // If setuid fails after setgid succeeded, we're in an
+        // inconsistent state. Exit the child process immediately.
+        std::process::exit(126);
+    }
+}
+
+// ─── I/O Redirection ─────────────────────────────────────
+
+/// Redirect stdin to /dev/null and stdout/stderr to a log file.
+///
+/// This captures daemon output for debugging. Log files are
+/// opened in append mode so restarts don't lose previous output.
+fn redirect_stdio(log_path: &str) {
+    // stdin → /dev/null
+    if let Ok(devnull) = open(c"/dev/null", OFlag::O_RDWR, Mode::empty()) {
+        unsafe {
+            let mut fd0 = OwnedFd::from_raw_fd(0);
+            let _ = nix::unistd::dup2(&devnull, &mut fd0);
+        }
+    }
+
+    // stdout + stderr → per-service log file.
+    // Falls back to /dev/null if log file can't be opened.
+    let log_flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_APPEND;
+    let log_mode = Mode::from_bits_truncate(0o644);
+
+    let log_cpath = match CString::new(log_path) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+
+    match open(log_cpath.as_c_str(), log_flags, log_mode) {
+        Ok(log_fd) => unsafe {
+            let mut fd1 = OwnedFd::from_raw_fd(1);
+            let mut fd2 = OwnedFd::from_raw_fd(2);
+            let _ = nix::unistd::dup2(&log_fd, &mut fd1);
+            let _ = nix::unistd::dup2(&log_fd, &mut fd2);
+        },
+        Err(_) => {
+            // Fall back to /dev/null for stdout/stderr.
+            if let Ok(devnull) = open(c"/dev/null", OFlag::O_RDWR, Mode::empty()) {
+                unsafe {
+                    let mut fd1 = OwnedFd::from_raw_fd(1);
+                    let mut fd2 = OwnedFd::from_raw_fd(2);
+                    let _ = nix::unistd::dup2(&devnull, &mut fd1);
+                    let _ = nix::unistd::dup2(&devnull, &mut fd2);
+                }
+            }
         }
     }
 }

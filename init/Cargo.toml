@@ -7,7 +7,7 @@ license = "GPL-2.0-only"
 
 [dependencies]
 nix = { version = "0.30", features = [
-    "mount", "signal", "process", "fs", "hostname", "reboot",
+    "mount", "signal", "process", "fs", "hostname", "reboot", "user",
 ] }
 toml = "0.8"
 serde = { version = "1", features = ["derive"] }

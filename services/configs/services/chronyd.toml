@@ -6,6 +6,11 @@
 # time servers. Essential because HTTPS certificate validation
 # and filesystem timestamps depend on correct time.
 #
+# Starts as root to bind to UDP port 123 (privileged port),
+# then drops to the "chrony" user internally via its -u flag.
+# We don't set user= here because chronyd handles its own
+# privilege drop after binding the NTP port.
+#
 # Standalone — no D-Bus or other service dependencies.
 # Background tier because time sync is important but not
 # latency-sensitive.
@@ -13,9 +18,12 @@
 [service]
 name = "chronyd"
 exec = "/usr/libexec/chronyd"
-args = ["-d"]
+args = ["-d", "-u", "nobody"]
 restart = true
 cgroup = "background"
+user = "root"
+group = "root"
+env = []
 
 [dependencies]
 needs = []

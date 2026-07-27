@@ -6,6 +6,9 @@
 # what happens when headphones are plugged in, volume
 # defaults, and stream prioritization.
 #
+# Runs as session user — same user as PipeWire since it
+# connects to PipeWire's native protocol socket.
+#
 # Must start after PipeWire (it connects to PipeWire's
 # native protocol) and D-Bus (for policy communication).
 
@@ -15,6 +18,9 @@ exec = "/usr/libexec/wireplumber"
 args = []
 restart = true
 cgroup = "interactive"
+user = "user"
+group = "user"
+env = ["XDG_RUNTIME_DIR=/run/user/1000"]
 
 [dependencies]
 needs = ["dbus", "pipewire"]

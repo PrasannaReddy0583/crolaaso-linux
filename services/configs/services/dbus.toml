@@ -6,8 +6,9 @@
 # wireplumber all require D-Bus to register their service names
 # and receive method calls.
 #
-# Runs as root to manage the system bus. Listens on
-# /run/dbus/system_bus_socket.
+# Runs as root to manage the system bus. The daemon itself
+# drops privileges internally after binding to its socket.
+# Listens on /run/dbus/system_bus_socket.
 
 [service]
 name = "dbus"
@@ -15,6 +16,9 @@ exec = "/usr/libexec/dbus-daemon"
 args = ["--system", "--nofork", "--nopidfile"]
 restart = true
 cgroup = "critical"
+user = "root"
+group = "root"
+env = ["DBUS_VERBOSE=0"]
 
 [dependencies]
 needs = []

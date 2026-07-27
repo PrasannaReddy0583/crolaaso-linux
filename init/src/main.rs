@@ -9,17 +9,23 @@
 //   1. Mount virtual filesystems     (mount.rs)
 //   2. Initialize logging            (log.rs)
 //   3. System setup                  (setup.rs)
-//   4. Install signal handlers       (shutdown.rs)
-//   5. Load and start services       (service.rs)
-//   6. Spawn emergency/fallback shell(main.rs)
-//   7. Reap zombies + supervise      (main.rs)
-//   8. Handle shutdown signals       (shutdown.rs)
+//   4. Mount real filesystems        (fstab.rs)
+//   5. Load kernel modules           (modules.rs)
+//   6. Apply kernel tunables         (sysctl.rs)
+//   7. Install signal handlers       (shutdown.rs)
+//   8. Load and start services       (service.rs)
+//   9. Spawn emergency/fallback shell(main.rs)
+//  10. Reap zombies + supervise      (main.rs)
+//  11. Handle shutdown signals       (shutdown.rs)
 
+mod fstab;
 mod log;
+mod modules;
 mod mount;
 mod service;
 mod setup;
 mod shutdown;
+mod sysctl;
 
 use std::ffi::CString;
 use std::os::fd::FromRawFd;
@@ -30,6 +36,15 @@ use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Pid, execve, fork, setsid};
+
+// ─── Configuration ───────────────────────────────────────
+
+/// Services whose failure triggers an emergency shell.
+/// If any of these crash repeatedly without recovering, init
+/// drops to a root shell on /dev/console so the operator can
+/// diagnose and repair. The crash threshold is defined by
+/// MAX_CRASHES in service.rs.
+const CRITICAL_SERVICES: &[&str] = &["dbus", "seatd"];
 
 // ─── Entry Point ─────────────────────────────────────────
 
@@ -51,34 +66,52 @@ fn main() {
     setup::print_system_info();
     setup::set_hostname();
     setup::create_cgroup_tiers();
-    setup::tune_kernel();
 
-    // ── Stage 4: Signal handlers ─────────────────────────
+    // ── Stage 4: Real filesystems ────────────────────────
+    //
+    // Mount entries from /etc/fstab (root is already mounted
+    // by the kernel, so this handles /boot, swap, etc.).
+    fstab::mount_all();
+
+    // ── Stage 5: Kernel modules ──────────────────────────
+    //
+    // Load modules from /etc/modules-load.d/ and trigger
+    // coldplug uevents for auto-detection of hardware.
+    modules::load_all();
+
+    // ── Stage 6: Kernel tunables ─────────────────────────
+    //
+    // Apply sysctl values from config files, then fill in
+    // Crolaaso defaults (BBR, swappiness, inotify, security).
+    sysctl::apply_all();
+
+    // ── Stage 7: Signal handlers ─────────────────────────
     //
     // Must be installed before starting services so that
     // shutdown requests during service startup are caught.
     shutdown::install_signal_handlers();
 
-    // ── Stage 5: Services ────────────────────────────────
+    // ── Stage 8: Services ────────────────────────────────
     //
     // Load TOML configs from /etc/crolaaso/services/ and
     // start each service in dependency order.
     let mut services = service::load_all();
     service::start_all(&mut services);
 
-    // ── Stage 6: Fallback shell ──────────────────────────
+    // ── Stage 9: Fallback shell ──────────────────────────
     //
     // Always spawn a shell on the console for recovery.
     // In production, the compositor replaces this as the
     // primary interactive surface.
     let mut shell_pid = spawn_shell();
 
-    // ── Stage 7: Supervisor loop ─────────────────────────
+    // ── Stage 10: Supervisor loop ────────────────────────
     //
-    // Three responsibilities:
+    // Four responsibilities:
     //   a) Reap zombie processes (waitpid with WNOHANG)
     //   b) Supervise services (restart on crash)
-    //   c) Check for shutdown signals
+    //   c) Detect critical service failure → emergency shell
+    //   d) Check for shutdown signals
     let boot_uptime = log::uptime();
     log::ok(&format!("Boot complete in {:.2}s", boot_uptime));
 
@@ -92,7 +125,13 @@ fn main() {
         match waitpid(None, Some(WaitPidFlag::WNOHANG)) {
             Ok(WaitStatus::Exited(pid, _)) | Ok(WaitStatus::Signaled(pid, _, _)) => {
                 // Is it one of our supervised services?
-                service::handle_exit(&mut services, pid);
+                let failed_critical = service::handle_exit(&mut services, pid);
+
+                // If a critical service has failed too many times,
+                // drop to emergency shell so the operator can fix it.
+                if failed_critical {
+                    emergency_shell(&services);
+                }
 
                 // Is it the fallback shell?
                 if pid == shell_pid {
@@ -133,7 +172,11 @@ fn spawn_shell() -> Pid {
 
             let path = CString::new("/bin/sh").unwrap();
             let argv = [path.clone()];
-            let envp: [CString; 0] = [];
+            let envp = [
+                CString::new("HOME=/root").unwrap(),
+                CString::new("PATH=/usr/bin:/bin").unwrap(),
+                CString::new("TERM=linux").unwrap(),
+            ];
             let _ = execve(&path, &argv, &envp);
             std::process::exit(127);
         }
@@ -144,6 +187,77 @@ fn spawn_shell() -> Pid {
         Err(_) => {
             log::error("fork() failed — cannot spawn shell");
             halt();
+        }
+    }
+}
+
+// ─── Emergency Shell ─────────────────────────────────────
+
+/// Drop to an emergency root shell when a critical service
+/// has failed repeatedly. Prints diagnostic information about
+/// which services are running and which have failed, then
+/// spawns a shell. When the shell exits, init retries all
+/// failed services.
+fn emergency_shell(services: &[service::Service]) {
+    log::error("═══════════════════════════════════════════════");
+    log::error("  EMERGENCY SHELL — Critical service failure");
+    log::error("═══════════════════════════════════════════════");
+    log::error("");
+
+    // Print service status for diagnosis.
+    for svc in services {
+        let status = if svc.pid.is_some() {
+            "RUNNING"
+        } else {
+            "STOPPED"
+        };
+        let critical_marker = if CRITICAL_SERVICES.contains(&svc.name.as_str()) {
+            " [CRITICAL]"
+        } else {
+            ""
+        };
+        log::error(&format!("  {} — {}{}", svc.name, status, critical_marker));
+    }
+
+    log::error("");
+    log::error("  Fix the issue, then type 'exit' to retry.");
+    log::error("═══════════════════════════════════════════════");
+
+    // Spawn a shell and WAIT for it to exit (blocking).
+    // This is different from spawn_shell() which returns
+    // immediately. Here we block so the operator can fix things.
+    match unsafe { fork() } {
+        Ok(ForkResult::Child) => {
+            let _ = setsid();
+            if let Ok(console) = open(c"/dev/console", OFlag::O_RDWR, Mode::empty()) {
+                unsafe {
+                    let mut fd0 = OwnedFd::from_raw_fd(0);
+                    let mut fd1 = OwnedFd::from_raw_fd(1);
+                    let mut fd2 = OwnedFd::from_raw_fd(2);
+                    let _ = nix::unistd::dup2(&console, &mut fd0);
+                    let _ = nix::unistd::dup2(&console, &mut fd1);
+                    let _ = nix::unistd::dup2(&console, &mut fd2);
+                }
+            }
+
+            let path = CString::new("/bin/sh").unwrap();
+            let argv = [path.clone()];
+            let envp = [
+                CString::new("HOME=/root").unwrap(),
+                CString::new("PATH=/usr/bin:/bin").unwrap(),
+                CString::new("TERM=linux").unwrap(),
+                CString::new("PS1=emergency# ").unwrap(),
+            ];
+            let _ = execve(&path, &argv, &envp);
+            std::process::exit(127);
+        }
+        Ok(ForkResult::Parent { child }) => {
+            // Block until the emergency shell exits.
+            let _ = waitpid(Some(child), None);
+            log::ok("Emergency shell exited — retrying failed services");
+        }
+        Err(e) => {
+            log::error(&format!("Emergency shell fork failed: {}", e));
         }
     }
 }

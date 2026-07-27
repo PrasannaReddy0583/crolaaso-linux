@@ -129,39 +129,6 @@ pub fn create_cgroup_tiers() {
     write_file(&cpu_max, "5000 100000");
 }
 
-// ─── Kernel Tuning ───────────────────────────────────────
-
-/// Apply sysctl-equivalent tunables by writing to /proc/sys/.
-///
-/// These are best-effort: if a tunable doesn't exist on this
-/// kernel version, we log a warning and continue.
-pub fn tune_kernel() {
-    let tunables: &[(&str, &str, &str)] = &[
-        // Use BBR congestion control for better throughput.
-        (
-            "/proc/sys/net/ipv4/tcp_congestion_control",
-            "bbr",
-            "TCP congestion: bbr",
-        ),
-        // Minimize swapping — keep working set in RAM.
-        ("/proc/sys/vm/swappiness", "1", "Swappiness: 1"),
-        // Raise inotify limit for file managers and IDEs.
-        (
-            "/proc/sys/fs/inotify/max_user_watches",
-            "524288",
-            "inotify watches: 524288",
-        ),
-    ];
-
-    for (path, value, label) in tunables {
-        if write_file(path, value) {
-            log::ok(label);
-        } else {
-            log::warn(&format!("Cannot set {}", path));
-        }
-    }
-}
-
 // ─── File I/O Helpers ────────────────────────────────────
 
 /// Read up to `max` bytes from a file into a heap-allocated String.
@@ -177,6 +144,6 @@ fn read_file(path: &str, max: usize) -> Option<String> {
 }
 
 /// Write a string to a file. Returns true on success.
-fn write_file(path: &str, value: &str) -> bool {
+pub fn write_file(path: &str, value: &str) -> bool {
     fs::write(path, value).is_ok()
 }

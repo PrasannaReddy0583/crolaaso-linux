@@ -192,17 +192,21 @@ pub fn start_all(services: &mut [Service]) {
 
 /// Called from the main reap loop when a child process exits.
 /// If the PID matches a supervised service, handle restart logic.
-pub fn handle_exit(services: &mut [Service], pid: Pid) {
+///
+/// Returns true if the exited service is critical (cgroup = "critical")
+/// AND has exceeded MAX_CRASHES — signaling main.rs to drop to
+/// an emergency shell for operator intervention.
+pub fn handle_exit(services: &mut [Service], pid: Pid) -> bool {
     let svc = match services.iter_mut().find(|s| s.pid == Some(pid)) {
         Some(s) => s,
-        None => return, // Not one of our services (shell or other).
+        None => return false, // Not one of our services (shell or other).
     };
 
     log::warn(&format!("{} exited (was PID {})", svc.name, pid));
     svc.pid = None;
 
     if !svc.restart {
-        return;
+        return false;
     }
 
     // Track crash times within the window.
@@ -216,7 +220,9 @@ pub fn handle_exit(services: &mut [Service], pid: Pid) {
             "{} crashed {} times in {}s — not restarting",
             svc.name, MAX_CRASHES, CRASH_WINDOW_SECS
         ));
-        return;
+
+        // Signal emergency shell for critical services.
+        return svc.cgroup == "critical";
     }
 
     log::ok(&format!(
@@ -226,6 +232,7 @@ pub fn handle_exit(services: &mut [Service], pid: Pid) {
         MAX_CRASHES
     ));
     start_one(svc);
+    false
 }
 
 // ─── Internals ───────────────────────────────────────────

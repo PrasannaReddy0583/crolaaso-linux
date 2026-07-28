@@ -22,6 +22,7 @@ cgroup = "interactive"
 user = "root"
 group = "root"
 env = []
+condition_path = "/sys/class/ieee80211"
 
 [dependencies]
 needs = ["dbus"]

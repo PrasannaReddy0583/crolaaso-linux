@@ -18,7 +18,7 @@
 [service]
 name = "chronyd"
 exec = "/usr/libexec/chronyd"
-args = ["-d", "-u", "nobody"]
+args = ["-d", "-u", "chrony"]
 restart = true
 cgroup = "background"
 user = "root"

@@ -152,6 +152,17 @@ pub fn create_runtime_dirs() {
     // but create it here in case /var/log doesn't exist yet).
     let _ = fs::create_dir_all("/var/log/services");
 
+    // FHS 3.0 compatibility: /var/run must be a symlink to /run,
+    // and /var/lock must be a symlink to /run/lock. Many userspace
+    // programs (iwd's ell library, udev) hardcode /var/run paths.
+    let _ = fs::create_dir_all("/run/lock");
+    // Remove /var/run if it's a real directory (from the rootfs)
+    // so we can replace it with a symlink.
+    let _ = fs::remove_dir("/var/run");
+    let _ = std::os::unix::fs::symlink("/run", "/var/run");
+    let _ = fs::remove_dir("/var/lock");
+    let _ = std::os::unix::fs::symlink("/run/lock", "/var/lock");
+
     log::ok("Runtime directories created");
 }
 

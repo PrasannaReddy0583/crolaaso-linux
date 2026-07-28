@@ -41,6 +41,14 @@ const MODPROBE_PATH: &str = "/usr/bin/modprobe";
 /// Load all kernel modules specified in configuration files,
 /// then trigger coldplug uevents for auto-detection.
 pub fn load_all() {
+    // When there is no /lib/modules directory, the kernel was compiled
+    // with all drivers built-in (=y) or we are in an initramfs without
+    // modules. Skip both config-driven and coldplug loading — calling
+    // modprobe would only produce misleading errors on stderr.
+    if !Path::new("/lib/modules").exists() {
+        return;
+    }
+
     load_from_config();
     trigger_coldplug();
 }
@@ -171,10 +179,8 @@ fn load_module(name: &str) -> bool {
 /// Skipped entirely if /lib/modules doesn't exist — there are no
 /// loadable modules, so triggering uevents would be wasted I/O.
 fn trigger_coldplug() {
-    // No modules directory means the kernel was compiled with
-    // all drivers built-in (=y). Nothing to load.
+    // Guard is redundant (load_all checks), but kept for safety.
     if !Path::new("/lib/modules").exists() {
-        log::warn("No /lib/modules — skipping coldplug");
         return;
     }
 

@@ -14,7 +14,7 @@
 
 [service]
 name = "seatd"
-exec = "/usr/libexec/seatd"
+exec = "/usr/bin/seatd"
 args = ["-g", "seat"]
 restart = true
 cgroup = "critical"

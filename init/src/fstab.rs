@@ -134,8 +134,11 @@ pub fn mount_all() {
         }
     }
 
-    if mounted > 0 || skipped > 0 {
-        log::ok(&format!("fstab: {} mounted, {} skipped", mounted, skipped));
+    if mounted > 0 {
+        log::ok(&format!("fstab: {} mounted", mounted));
+    }
+    if skipped > 0 {
+        log::warn(&format!("fstab: {} entries skipped", skipped));
     }
 }
 

@@ -160,6 +160,8 @@ fn main() {
             // StillAlive or ECHILD: normal, nothing to do.
             _ => {}
         }
+        // Check for deferred restarts (services in backoff).
+        service::check_deferred_restarts(&mut services);
 
         std::thread::sleep(Duration::from_millis(100));
     }

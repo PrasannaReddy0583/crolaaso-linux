@@ -31,7 +31,7 @@
 
 use std::ffi::CString;
 use std::fs;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
@@ -65,8 +65,23 @@ pub struct Service {
     user: Option<String>,
     group: Option<String>,
     environment: Vec<String>,
+    /// Filesystem path that must exist before dependents can start.
+    /// Used for socket-activated services (e.g., D-Bus creates
+    /// /run/dbus/system_bus_socket when ready). If empty, the
+    /// service is considered ready immediately after fork.
+    ready_path: Option<String>,
+    /// Filesystem path that must exist for the service to start.
+    /// If the path does not exist, the service is silently skipped.
+    /// Used for hardware-dependent services (e.g., iwd only starts
+    /// when WiFi hardware is present at /sys/class/ieee80211).
+    condition_path: Option<String>,
     pub pid: Option<Pid>,
     crash_times: Vec<Instant>,
+    last_start: Option<Instant>,
+    /// When set, the service should not be restarted until this
+    /// instant has passed. Used for exponential backoff on rapid
+    /// crash-loops to avoid log spam from persistent failures.
+    restart_after: Option<Instant>,
 }
 
 /// Deserialized from a .toml file.
@@ -98,6 +113,14 @@ struct ServiceDef {
     /// Format: ["KEY=value", "OTHER_KEY=other_value"]
     #[serde(default)]
     env: Vec<String>,
+    /// Filesystem path that must exist before dependents can start.
+    /// Poll for this path after fork, with a timeout.
+    #[serde(default)]
+    ready_path: Option<String>,
+    /// Filesystem path that must exist for the service to start.
+    /// If absent, the service is silently skipped.
+    #[serde(default)]
+    condition_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -165,8 +188,12 @@ pub fn load_all() -> Vec<Service> {
             user: config.service.user,
             group: config.service.group,
             environment: config.service.env,
+            ready_path: config.service.ready_path,
+            condition_path: config.service.condition_path,
             pid: None,
             crash_times: Vec::new(),
+            last_start: None,
+            restart_after: None,
         });
     }
 
@@ -182,6 +209,31 @@ pub fn load_all() -> Vec<Service> {
 pub fn start_all(services: &mut [Service]) {
     let mut started: Vec<String> = Vec::new();
 
+    // Track which services were skipped because their binary
+    // does not exist or their condition_path is unmet. These
+    // should not trigger "unmet deps" errors because they were
+    // already reported with a WARN or are expected to be absent.
+    let mut skipped_missing: Vec<String> = services
+        .iter()
+        .filter(|s| !std::path::Path::new(&s.exec).exists())
+        .map(|s| s.name.clone())
+        .collect();
+
+    // Check condition_path: skip services whose required hardware
+    // or filesystem path does not exist. This is expected and
+    // normal (e.g., iwd on a system without WiFi hardware).
+    for svc in services.iter() {
+        if let Some(ref cond) = svc.condition_path {
+            if !std::path::Path::new(cond).exists() {
+                log::ok(&format!(
+                    "{} skipped (condition_path {} not found)",
+                    svc.name, cond
+                ));
+                skipped_missing.push(svc.name.clone());
+            }
+        }
+    }
+
     loop {
         let mut progress = false;
 
@@ -194,6 +246,12 @@ pub fn start_all(services: &mut [Service]) {
                 continue;
             }
 
+            // Skip services that were already excluded (missing
+            // binary or failed condition_path).
+            if skipped_missing.contains(&services[i].name) {
+                continue;
+            }
+
             let deps_met = services[i].needs.iter().all(|dep| started.contains(dep));
 
             if !deps_met {
@@ -202,6 +260,23 @@ pub fn start_all(services: &mut [Service]) {
 
             start_one(&mut services[i]);
             if services[i].pid.is_some() {
+                // If the service declares a ready_path, wait for it
+                // to appear before marking the service as "started".
+                // This prevents dependents from racing — e.g., iwd
+                // must not start until dbus has created its socket.
+                if let Some(ref path) = services[i].ready_path {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !std::path::Path::new(path).exists() {
+                        if Instant::now() >= deadline {
+                            log::warn(&format!(
+                                "{}: ready_path {} not found after 2s",
+                                services[i].name, path
+                            ));
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 started.push(services[i].name.clone());
                 progress = true;
             }
@@ -212,14 +287,22 @@ pub fn start_all(services: &mut [Service]) {
         }
     }
 
-    // Warn about any services that couldn't start due to
-    // unsatisfied or circular dependencies.
+    // Report services that couldn't start due to genuinely
+    // unsatisfied or circular dependencies. Exclude services
+    // that were already skipped because their binary is missing.
     for svc in services.iter() {
-        if svc.pid.is_none() {
-            log::error(&format!(
-                "{} not started (unmet deps: {:?})",
-                svc.name, svc.needs
-            ));
+        if svc.pid.is_none() && !skipped_missing.contains(&svc.name) {
+            let unmet: Vec<&String> = svc
+                .needs
+                .iter()
+                .filter(|dep| !started.contains(dep))
+                .collect();
+            if !unmet.is_empty() {
+                log::error(&format!(
+                    "{} not started (unmet deps: {:?})",
+                    svc.name, unmet
+                ));
+            }
         }
     }
 }
@@ -249,7 +332,9 @@ pub fn handle_exit(services: &mut [Service], pid: Pid) -> bool {
     svc.crash_times.retain(|t| now.duration_since(*t) < window);
     svc.crash_times.push(now);
 
-    if svc.crash_times.len() as u32 > MAX_CRASHES {
+    let crash_count = svc.crash_times.len() as u32;
+
+    if crash_count > MAX_CRASHES {
         log::error(&format!(
             "{} crashed {} times in {}s — not restarting",
             svc.name, MAX_CRASHES, CRASH_WINDOW_SECS
@@ -257,6 +342,28 @@ pub fn handle_exit(services: &mut [Service], pid: Pid) -> bool {
 
         // Signal emergency shell for critical services.
         return svc.cgroup == "critical";
+    }
+
+    // Detect rapid exits: if the service ran for less than 2 seconds,
+    // it's a persistent failure (missing kernel feature, missing user,
+    // etc.). Apply exponential backoff to avoid log spam.
+    let ran_for = svc.last_start.map(|t| now.duration_since(t));
+    if let Some(duration) = ran_for {
+        if duration < std::time::Duration::from_secs(2) {
+            // Backoff: 1s, 2s, 4s, 8s... capped at 8s.
+            let backoff_secs = (1u64 << (crash_count - 1).min(3)).min(8);
+            log::warn(&format!(
+                "{}: rapid exit ({:.1}s uptime) — backoff {}s before retry ({}/{})",
+                svc.name,
+                duration.as_secs_f64(),
+                backoff_secs,
+                crash_count,
+                MAX_CRASHES
+            ));
+            // Schedule deferred restart instead of blocking PID 1.
+            svc.restart_after = Some(now + std::time::Duration::from_secs(backoff_secs));
+            return false;
+        }
     }
 
     log::ok(&format!(
@@ -267,6 +374,21 @@ pub fn handle_exit(services: &mut [Service], pid: Pid) -> bool {
     ));
     start_one(svc);
     false
+}
+
+/// Check for services with pending deferred restarts.
+/// Called from the main supervisor loop every iteration.
+/// Services whose backoff deadline has passed get restarted.
+pub fn check_deferred_restarts(services: &mut [Service]) {
+    let now = Instant::now();
+    for svc in services.iter_mut() {
+        if let Some(deadline) = svc.restart_after {
+            if now >= deadline {
+                svc.restart_after = None;
+                start_one(svc);
+            }
+        }
+    }
 }
 
 // ─── Internals ───────────────────────────────────────────
@@ -361,6 +483,7 @@ fn start_one(svc: &mut Service) {
         }
         Ok(ForkResult::Parent { child }) => {
             svc.pid = Some(child);
+            svc.last_start = Some(Instant::now());
             let user_label = svc.user.as_deref().unwrap_or("root");
             log::ok(&format!(
                 "{} started (PID {}, cgroup={}, user={})",

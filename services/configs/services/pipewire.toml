@@ -15,13 +15,13 @@
 
 [service]
 name = "pipewire"
-exec = "/usr/libexec/pipewire"
+exec = "/usr/bin/pipewire"
 args = []
 restart = true
 cgroup = "critical"
 user = "user"
 group = "user"
-env = ["XDG_RUNTIME_DIR=/run/user/1000"]
+env = ["XDG_RUNTIME_DIR=/run/user/1000", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket", "PIPEWIRE_DEBUG=W"]
 
 [dependencies]
 needs = ["dbus"]

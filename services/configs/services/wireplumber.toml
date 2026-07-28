@@ -14,13 +14,13 @@
 
 [service]
 name = "wireplumber"
-exec = "/usr/libexec/wireplumber"
+exec = "/usr/bin/wireplumber"
 args = []
 restart = true
 cgroup = "interactive"
 user = "user"
 group = "user"
-env = ["XDG_RUNTIME_DIR=/run/user/1000"]
+env = ["XDG_RUNTIME_DIR=/run/user/1000", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket", "WIREPLUMBER_DEBUG=2"]
 
 [dependencies]
 needs = ["dbus", "pipewire"]

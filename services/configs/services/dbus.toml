@@ -12,13 +12,14 @@
 
 [service]
 name = "dbus"
-exec = "/usr/libexec/dbus-daemon"
+exec = "/usr/bin/dbus-daemon"
 args = ["--system", "--nofork", "--nopidfile"]
 restart = true
 cgroup = "critical"
 user = "root"
 group = "root"
 env = ["DBUS_VERBOSE=0"]
+ready_path = "/run/dbus/system_bus_socket"
 
 [dependencies]
 needs = []

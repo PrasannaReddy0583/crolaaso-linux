@@ -2,5 +2,10 @@ root:x:0:root
 wheel:x:10:user
 video:x:44:user
 audio:x:63:user
+messagebus:x:81:
+chrony:x:82:
+netdev:x:83:user
+render:x:84:user
 input:x:97:user
 seat:x:98:user
+user:x:1000:

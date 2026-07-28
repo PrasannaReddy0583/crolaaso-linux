@@ -45,9 +45,9 @@ if [ "${1:-}" = "--dry-run" ]; then
     DRY_RUN=true
 fi
 
-# Paths to our custom binaries.
-INIT_BIN="${PROJECT_ROOT}/init/target/release/crolaaso-init"
-PROCMGR_BIN="${PROJECT_ROOT}/procmgr/target/release/crolaaso-procmgr"
+# Paths to our custom binaries (statically linked via musl).
+INIT_BIN="${PROJECT_ROOT}/init/target/x86_64-unknown-linux-musl/release/crolaaso-init"
+PROCMGR_BIN="${PROJECT_ROOT}/procmgr/target/x86_64-unknown-linux-musl/release/crolaaso-procmgr"
 
 # ─── Helpers ──────────────────────────────────────────────
 

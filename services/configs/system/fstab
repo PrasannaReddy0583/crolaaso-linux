@@ -4,9 +4,9 @@
 # by crolaaso-init directly in mount.rs, NOT from this file.
 #
 # This file defines persistent storage mounts.
-# Replace PARTUUID values with your actual partition UUIDs.
-# Find them with: blkid /dev/nvme0n1p*
+# The installer populates these entries during installation.
+# Find partition UUIDs with: blkid /dev/nvme0n1p*
 #
 # <device>                          <mount>  <type>  <options>              <dump> <pass>
-PARTUUID=XXXXXXXX-XXXX-XXXX-root   /        ext4    rw,relatime,errors=remount-ro  0  1
-PARTUUID=XXXXXXXX-XXXX-XXXX-esp    /boot    vfat    rw,umask=0077,fmask=0077       0  2
+# PARTUUID=<set-by-installer>       /        ext4    rw,relatime            0  1
+# PARTUUID=<set-by-installer>       /boot    vfat    rw,umask=0077          0  2

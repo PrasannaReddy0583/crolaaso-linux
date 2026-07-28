@@ -150,6 +150,9 @@ build_pipewire() {
     local src="${SOURCES}/pipewire-${PIPEWIRE_VERSION}"
     fetch_source "pipewire" "${PIPEWIRE_URL}" "pipewire-${PIPEWIRE_VERSION}"
 
+    # Remove stale build dir to force clean reconfigure.
+    rm -rf "${src}/build"
+
     meson setup "${src}/build" "${src}" \
         --prefix=/usr \
         --libexecdir=libexec \
@@ -169,29 +172,22 @@ build_pipewire() {
         -Davahi=disabled \
         -Dflatpak=disabled \
         -Dpw-cat=disabled \
-        --reconfigure 2>/dev/null || \
-    meson setup "${src}/build" "${src}" \
-        --prefix=/usr \
-        --libexecdir=libexec \
-        -Dsession-managers=[] \
-        -Ddocs=disabled \
-        -Dman=disabled \
-        -Dtests=disabled \
-        -Dexamples=disabled \
-        -Dsystemd=disabled \
-        -Dpipewire-jack=disabled \
-        -Djack=disabled \
-        -Dv4l2=disabled \
-        -Dlibcamera=disabled \
-        -Dlibcanberra=disabled \
-        -Dsdl2=disabled \
-        -Droc=disabled \
-        -Davahi=disabled \
-        -Dflatpak=disabled \
-        -Dpw-cat=disabled
+        -Dbluez5=disabled \
+        -Dvulkan=disabled \
+        -Dgstreamer=disabled \
+        -Dlv2=disabled \
+        -Dlibmysofa=disabled \
+        -Dx11=disabled \
+        -Dsnap=disabled \
+        -Dlibpulse=disabled \
+        -Dgsettings=disabled \
+        -Dbluez5-codec-lc3plus=disabled \
+        -Dbluez5-codec-lc3=disabled \
+        -Dudevrulesdir=disabled
 
     ninja -C "${src}/build" -j"${JOBS}"
     DESTDIR="${STAGING}" ninja -C "${src}/build" install
+    strip "${STAGING}/usr/bin/pipewire" 2>/dev/null || \
     strip "${STAGING}/usr/libexec/pipewire" 2>/dev/null || true
     log_ok "pipewire built"
 }
@@ -205,24 +201,21 @@ build_wireplumber() {
     # our staged PipeWire build.
     export PKG_CONFIG_PATH="${STAGING}/usr/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 
+    # Clean stale build dir.
+    rm -rf "${src}/build"
+
     meson setup "${src}/build" "${src}" \
         --prefix=/usr \
         --libexecdir=libexec \
         -Dsystemd=disabled \
         -Ddoc=disabled \
-        -Dtests=disabled \
+        -Dtests=false \
         -Dintrospection=disabled \
-        --reconfigure 2>/dev/null || \
-    meson setup "${src}/build" "${src}" \
-        --prefix=/usr \
-        --libexecdir=libexec \
-        -Dsystemd=disabled \
-        -Ddoc=disabled \
-        -Dtests=disabled \
-        -Dintrospection=disabled
+        -Delogind=disabled
 
     ninja -C "${src}/build" -j"${JOBS}"
     DESTDIR="${STAGING}" ninja -C "${src}/build" install
+    strip "${STAGING}/usr/bin/wireplumber" 2>/dev/null || \
     strip "${STAGING}/usr/libexec/wireplumber" 2>/dev/null || true
     log_ok "wireplumber built"
 }
@@ -258,17 +251,19 @@ build_chrony() {
 
     cd "${src}"
 
-    if [ ! -f Makefile ]; then
-        ./configure \
-            --prefix=/usr \
-            --sbindir=/usr/libexec \
-            --without-editline \
-            --without-nettle \
-            --without-gnutls \
-            --without-nss \
-            --without-seccomp \
-            --disable-cmdmon
-    fi
+    # Force clean reconfigure to pick up --with-user change.
+    rm -f Makefile
+
+    ./configure \
+        --prefix=/usr \
+        --sbindir=/usr/libexec \
+        --with-user=chrony \
+        --without-editline \
+        --without-nettle \
+        --without-gnutls \
+        --without-nss \
+        --without-seccomp \
+        --disable-cmdmon
 
     make -j"${JOBS}"
     make DESTDIR="${STAGING}" install

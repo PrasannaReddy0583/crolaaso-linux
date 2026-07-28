@@ -8,11 +8,11 @@
 # debugging from your terminal.
 #
 # Usage:
-#   ./qemu-boot.sh                         Boot with defaults
-#   ./qemu-boot.sh --rootfs /path/to/rootfs Use custom rootfs
+#   ./qemu-boot.sh --initramfs             Boot as initramfs (fast dev loop)
+#   ./qemu-boot.sh --disk                  Build + boot from UEFI disk image
+#   ./qemu-boot.sh --disk /path/to/img     Boot existing disk image
 #   ./qemu-boot.sh --graphic               Use graphical output
 #   ./qemu-boot.sh --mem 4G                Custom memory size
-#   ./qemu-boot.sh --initramfs             Boot as initramfs (no disk)
 #
 # Prerequisites:
 #   - qemu-system-x86_64 installed
@@ -28,21 +28,30 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "${SCRIPT_DIR}")"
 
 KERNEL="${PROJECT_ROOT}/kernel/linux-6.15.4/arch/x86/boot/bzImage"
-ROOTFS="${PROJECT_ROOT}/services/_rootfs"
+ROOTFS="${PROJECT_ROOT}/services/_first-boot-rootfs"
 MEM="2G"
 CPUS="2"
 GRAPHIC=false
 INITRAMFS_MODE=false
+DISK_MODE=false
+DISK_IMAGE=""
 
 # OVMF firmware paths (varies by distro).
+# Prefer the .4m.fd variant (4 MB pflash) for modern QEMU.
 OVMF_CODE=""
-for candidate in \
-    "/usr/share/edk2/x64/OVMF_CODE.fd" \
-    "/usr/share/edk2-ovmf/x64/OVMF_CODE.fd" \
-    "/usr/share/OVMF/OVMF_CODE.fd" \
-    "/usr/share/qemu/OVMF_CODE.fd"; do
-    if [ -f "${candidate}" ]; then
-        OVMF_CODE="${candidate}"
+OVMF_VARS=""
+for prefix in \
+    "/usr/share/edk2/x64" \
+    "/usr/share/edk2-ovmf/x64" \
+    "/usr/share/OVMF" \
+    "/usr/share/qemu"; do
+    if [ -f "${prefix}/OVMF_CODE.4m.fd" ]; then
+        OVMF_CODE="${prefix}/OVMF_CODE.4m.fd"
+        OVMF_VARS="${prefix}/OVMF_VARS.4m.fd"
+        break
+    elif [ -f "${prefix}/OVMF_CODE.fd" ]; then
+        OVMF_CODE="${prefix}/OVMF_CODE.fd"
+        OVMF_VARS="${prefix}/OVMF_VARS.fd"
         break
     fi
 done
@@ -57,17 +66,27 @@ while [ $# -gt 0 ]; do
         --cpus)       CPUS="$2"; shift 2 ;;
         --graphic)    GRAPHIC=true; shift ;;
         --initramfs)  INITRAMFS_MODE=true; shift ;;
+        --disk)
+            DISK_MODE=true
+            # Optional: next arg can be a path to an existing image.
+            if [ ${2+x} ] && [ -n "$2" ] && [[ ! "$2" == --* ]]; then
+                DISK_IMAGE="$2"
+                shift
+            fi
+            shift
+            ;;
         --help|-h)
             echo "Usage: $0 [OPTIONS]"
             echo ""
             echo "Options:"
-            echo "  --rootfs PATH   Path to rootfs directory"
-            echo "  --kernel PATH   Path to kernel bzImage"
-            echo "  --mem SIZE      Memory size (default: 2G)"
-            echo "  --cpus NUM      CPU count (default: 2)"
-            echo "  --graphic       Use graphical output (default: serial)"
-            echo "  --initramfs     Boot as initramfs (no disk image)"
-            echo "  -h, --help      Show this help"
+            echo "  --rootfs PATH     Path to rootfs directory"
+            echo "  --kernel PATH     Path to kernel bzImage"
+            echo "  --mem SIZE        Memory size (default: 2G)"
+            echo "  --cpus NUM        CPU count (default: 2)"
+            echo "  --graphic         Use graphical output (default: serial)"
+            echo "  --initramfs       Boot as initramfs (no disk image)"
+            echo "  --disk [PATH]     Boot from UEFI disk image (build if PATH omitted)"
+            echo "  -h, --help        Show this help"
             exit 0
             ;;
         *)
@@ -96,13 +115,13 @@ preflight() {
         exit 1
     fi
 
-    if [ ! -d "${ROOTFS}" ] && ! $INITRAMFS_MODE; then
+    if [ ! -d "${ROOTFS}" ] && $INITRAMFS_MODE; then
         log_err "Rootfs not found: ${ROOTFS}"
-        log_info "Build it with: cd services && ./rootfs.sh"
+        log_info "Build it with: cd services && ./first-boot.sh"
         exit 1
     fi
 
-    if [ -z "${OVMF_CODE}" ]; then
+    if $DISK_MODE && [ -z "${OVMF_CODE}" ]; then
         log_err "OVMF firmware not found. Install: pacman -S edk2-ovmf"
         exit 1
     fi
@@ -158,16 +177,37 @@ boot_initramfs() {
         -no-reboot
 }
 
-# ─── Disk Image Mode ─────────────────────────────────────
+# ─── Disk Image Mode (UEFI EFISTUB) ──────────────────────
 
 boot_disk() {
-    local disk_img="${SCRIPT_DIR}/_crolaaso.qcow2"
+    local disk_img="${DISK_IMAGE}"
 
-    # Create a disk image if it doesn't exist.
+    # If no disk image specified, build one.
+    if [ -z "${disk_img}" ]; then
+        disk_img="${SCRIPT_DIR}/_crolaaso-disk.img"
+
+        if [ ! -f "${disk_img}" ]; then
+            log_info "No disk image found — building with disk-image.sh..."
+            sudo "${SCRIPT_DIR}/disk-image.sh" \
+                --rootfs "${ROOTFS}" \
+                --kernel "${KERNEL}" \
+                --output "${disk_img}"
+        else
+            log_ok "Using existing disk image: ${disk_img}"
+        fi
+    fi
+
     if [ ! -f "${disk_img}" ]; then
-        log_info "Creating disk image..."
-        qemu-img create -f qcow2 "${disk_img}" 4G
-        log_ok "Disk image created: ${disk_img}"
+        log_err "Disk image not found: ${disk_img}"
+        exit 1
+    fi
+
+    # OVMF pflash requires a writable VARS file per VM instance.
+    # Copy the template so QEMU can write UEFI variables to it.
+    local vars_local="${SCRIPT_DIR}/_OVMF_VARS.fd"
+    if [ ! -f "${vars_local}" ]; then
+        cp "${OVMF_VARS}" "${vars_local}"
+        log_ok "OVMF VARS copied for this VM"
     fi
 
     local console_args=""
@@ -180,22 +220,23 @@ boot_disk() {
         display_args="-nographic"
     fi
 
-    log_info "Booting QEMU (disk mode)..."
-    log_info "  Kernel: ${KERNEL}"
-    log_info "  Disk: ${disk_img}"
-    log_info "  OVMF: ${OVMF_CODE}"
-    log_info "  Memory: ${MEM}, CPUs: ${CPUS}"
+    log_info "Booting QEMU (UEFI disk mode)..."
+    log_info "  Disk:    ${disk_img}"
+    log_info "  OVMF:    ${OVMF_CODE}"
+    log_info "  Memory:  ${MEM}, CPUs: ${CPUS}"
     echo ""
     echo "════════════════════════════════════════════"
     echo "  Press Ctrl+A then X to exit QEMU"
     echo "════════════════════════════════════════════"
     echo ""
 
+    # Use pflash for OVMF (not -bios). This is the correct way
+    # to do UEFI in QEMU — pflash exposes the firmware as NOR
+    # flash, allowing UEFI variable storage to persist.
     qemu-system-x86_64 \
-        -bios "${OVMF_CODE}" \
-        -drive file="${disk_img}",format=qcow2 \
-        -kernel "${KERNEL}" \
-        -append "root=/dev/vda rw init=/usr/bin/crolaaso-init ${console_args} loglevel=7" \
+        -drive if=pflash,format=raw,readonly=on,file="${OVMF_CODE}" \
+        -drive if=pflash,format=raw,file="${vars_local}" \
+        -drive file="${disk_img}",format=raw,if=virtio \
         -m "${MEM}" \
         -smp "${CPUS}" \
         -cpu host \
@@ -219,8 +260,11 @@ main() {
 
     if $INITRAMFS_MODE; then
         boot_initramfs
-    else
+    elif $DISK_MODE; then
         boot_disk
+    else
+        # Default: initramfs mode for fastest dev loop.
+        boot_initramfs
     fi
 }
 

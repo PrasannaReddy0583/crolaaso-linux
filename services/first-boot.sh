@@ -144,7 +144,7 @@ build_rootfs() {
         reboot poweroff halt
         true false test
         modprobe insmod rmmod lsmod depmod
-        login
+        login passwd getty sulogin
         df du free top uptime uname
         mknod mktemp
     )

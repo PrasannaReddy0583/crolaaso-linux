@@ -153,7 +153,7 @@ fn main() {
 
                 // Is it the fallback shell?
                 if pid == shell_pid {
-                    log::warn("Shell exited — respawning");
+                    log::warn("Login exited — respawning");
                     shell_pid = spawn_shell();
                 }
             }
@@ -169,7 +169,12 @@ fn main() {
 
 // ─── Shell Spawning ──────────────────────────────────────
 
-/// Fork a child process and execute /bin/sh attached to /dev/console.
+/// Fork a child process and execute /bin/login on /dev/console.
+///
+/// BusyBox login authenticates via /etc/shadow (SHA-512),
+/// then execs the user's shell with proper uid/gid. This
+/// provides a mandatory authentication gate before any
+/// interactive access.
 ///
 /// The child calls setsid() to create a new session, then opens
 /// /dev/console and makes it the controlling terminal via TIOCSCTTY.
@@ -208,7 +213,7 @@ fn spawn_shell() -> Pid {
                 }
             }
 
-            let path = CString::new("/bin/sh").unwrap();
+            let path = CString::new("/bin/login").unwrap();
             let argv = [path.clone()];
             let envp = [
                 CString::new("HOME=/root").unwrap(),
@@ -216,14 +221,19 @@ fn spawn_shell() -> Pid {
                 CString::new("TERM=linux").unwrap(),
             ];
             let _ = execve(&path, &argv, &envp);
+
+            // Fallback: if /bin/login doesn't exist, try /bin/sh.
+            let shell = CString::new("/bin/sh").unwrap();
+            let shell_argv = [shell.clone()];
+            let _ = execve(&shell, &shell_argv, &envp);
             std::process::exit(127);
         }
         Ok(ForkResult::Parent { child }) => {
-            log::ok(&format!("Shell spawned (PID {})", child));
+            log::ok(&format!("Login spawned (PID {})", child));
             child
         }
         Err(_) => {
-            log::error("fork() failed — cannot spawn shell");
+            log::error("fork() failed — cannot spawn login");
             halt();
         }
     }

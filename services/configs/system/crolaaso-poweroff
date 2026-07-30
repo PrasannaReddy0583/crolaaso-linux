@@ -1,0 +1,15 @@
+#!/bin/bash
+# /usr/bin/crolaaso-poweroff — Power off the system
+#
+# Sends SIGTERM to PID 1 (crolaaso-init), which triggers
+# the clean shutdown sequence: stop services → sync → umount → poweroff.
+#
+# This replaces util-linux's poweroff which tries to talk to systemd.
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "poweroff: must be root" >&2
+    exit 1
+fi
+
+echo "Powering off..."
+kill -TERM 1

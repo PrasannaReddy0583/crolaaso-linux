@@ -124,15 +124,23 @@ echo "── Core Binaries ─────────────────�
 
 check_exists "/usr/bin/crolaaso-init"     "PID 1"
 check_exists "/usr/bin/crolaaso-procmgr"  "process manager"
-check_exists "/usr/bin/busybox"           "core utilities"
+check_exists "/usr/bin/bash"              "production shell"
+check_exists "/usr/bin/kmod"              "module loader (kmod)"
+check_exists "/usr/bin/modprobe"          "modprobe (kmod symlink)"
+check_exists "/usr/bin/mount"             "mount (util-linux)"
+check_exists "/usr/bin/ls"                "ls (coreutils)"
+check_exists "/usr/bin/ip"                "ip (iproute2)"
+check_exists "/usr/bin/ps"                "ps (procps-ng)"
+check_exists "/usr/bin/grep"              "grep"
+check_exists "/usr/bin/busybox"           "rescue fallback"
 check_exists "/usr/bin/dbus-daemon"       "D-Bus"
 check_exists "/usr/bin/seatd"             "seat daemon"
 check_exists "/usr/bin/pipewire"          "audio server"
 check_exists "/usr/bin/wireplumber"       "session manager"
 check_exists "/usr/libexec/iwd"           "WiFi daemon"
 check_exists "/usr/libexec/chronyd"       "NTP daemon"
-check_exists "/bin/login"                 "login gate (symlink to busybox)"
-check_exists "/bin/sh"                    "shell (symlink to busybox)"
+check_exists "/bin/login"                 "login gate (util-linux)"
+check_exists "/bin/sh"                    "shell (symlink to bash)"
 
 # ─── Service Configs ──────────────────────────────────────
 

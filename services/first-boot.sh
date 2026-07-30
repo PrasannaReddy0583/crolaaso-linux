@@ -127,38 +127,185 @@ build_rootfs() {
     chmod 755 "${OUTPUT}/usr/bin/crolaaso-procmgr"
     log_ok "crolaaso-procmgr installed ($(du -h "${OUTPUT}/usr/bin/crolaaso-procmgr" | cut -f1))"
 
-    cp "${BUSYBOX}" "${OUTPUT}/usr/bin/busybox"
-    chmod 755 "${OUTPUT}/usr/bin/busybox"
-    log_ok "BusyBox installed ($(du -h "${OUTPUT}/usr/bin/busybox" | cut -f1))"
+    # ── Production system binaries ────────────────────────
+    # Real distros (Arch, Debian, Fedora) use proper packages,
+    # not BusyBox. We copy the production binaries from the host
+    # Arch system. The shared library resolver (below) handles
+    # all .so dependencies automatically.
+    #
+    # Packages and what they provide:
+    #   kmod        — modprobe, depmod, insmod, lsmod, rmmod
+    #                 (handles .ko.zst, proper dependency resolution)
+    #   bash        — /usr/bin/bash (POSIX shell + extensions)
+    #   coreutils   — ls, cp, cat, chmod, mkdir, rm, mv, ln, etc.
+    #   util-linux  — mount, umount, login, su, dmesg, lsblk, etc.
+    #   shadow      — passwd, useradd, groupadd, chpasswd
+    #   iproute2    — ip, ss
+    #   procps-ng   — ps, top, free, pgrep, pkill, uptime, sysctl
+    #   grep        — grep, egrep, fgrep
+    #   sed         — sed
+    #   gawk        — awk
+    #   findutils   — find, xargs
+    #   less        — less
+    #   file        — file (magic number detection)
+    #   kexec-tools — kexec (fast reboot, optional)
+    log_info "Installing production system binaries from host..."
 
-    # ── BusyBox symlinks ──────────────────────────────────
-    local applets=(
-        sh ash ls cat echo mkdir rm cp mv ln
-        mount umount grep sed awk head tail
-        ps kill sleep date hostname dmesg
-        ifconfig route ping ip
-        vi less more wc sort uniq tr cut
-        chmod chown chgrp id whoami su
-        tar gzip gunzip
-        find xargs tee pwd env printenv
-        reboot poweroff halt
-        true false test
-        modprobe insmod rmmod lsmod depmod
-        login passwd getty sulogin
-        df du free top uptime uname
-        mknod mktemp
+    # Helper: copy a host binary if it exists.
+    copy_host_binary() {
+        local bin_name="$1"
+        local src
+        # Try standard paths.
+        for prefix in /usr/bin /usr/sbin /bin /sbin; do
+            if [ -f "${prefix}/${bin_name}" ]; then
+                src="${prefix}/${bin_name}"
+                break
+            fi
+        done
+        if [ -n "${src:-}" ]; then
+            cp -L "${src}" "${OUTPUT}/usr/bin/${bin_name}"
+            chmod 755 "${OUTPUT}/usr/bin/${bin_name}"
+            return 0
+        fi
+        return 1
+    }
+
+    local prod_count=0
+    local prod_missing=""
+
+    # ── kmod (module loading — replaces BusyBox modprobe) ──
+    # kmod is a multi-call binary like busybox. The main binary
+    # is /usr/bin/kmod, and modprobe/depmod/etc are symlinks to it.
+    if copy_host_binary kmod; then
+        for kmod_link in modprobe depmod insmod rmmod lsmod modinfo; do
+            ln -sf kmod "${OUTPUT}/usr/bin/${kmod_link}"
+        done
+        prod_count=$((prod_count + 7))
+    else
+        prod_missing="${prod_missing} kmod"
+    fi
+
+    # ── bash (production shell) ────────────────────────────
+    if copy_host_binary bash; then
+        ln -sf bash "${OUTPUT}/usr/bin/sh"
+        prod_count=$((prod_count + 2))
+    else
+        prod_missing="${prod_missing} bash"
+    fi
+
+    # ── GNU coreutils ──────────────────────────────────────
+    local coreutils_bins=(
+        ls cat echo mkdir rm rmdir cp mv ln
+        chmod chown chgrp touch stat
+        head tail wc sort uniq tr cut
+        tee pwd env printenv id whoami
+        date sleep sync true false test
+        basename dirname readlink realpath
+        uname hostname nproc seq expr
+        du df mktemp yes stty dd
+        md5sum sha256sum sha512sum
+        base64 factor fold comm paste
+        install mknod nohup nice
     )
+    for bin in "${coreutils_bins[@]}"; do
+        if copy_host_binary "${bin}"; then
+            prod_count=$((prod_count + 1))
+        fi
+    done
+    # coreutils also provides [ as a binary
+    if [ -f /usr/bin/\[ ]; then
+        cp -L "/usr/bin/[" "${OUTPUT}/usr/bin/["
+        chmod 755 "${OUTPUT}/usr/bin/["
+        prod_count=$((prod_count + 1))
+    fi
 
-    for applet in "${applets[@]}"; do
-        ln -sf busybox "${OUTPUT}/usr/bin/${applet}"
+    # ── util-linux (system utilities) ──────────────────────
+    local utillinux_bins=(
+        mount umount login su
+        dmesg lsblk blkid findmnt
+        setsid flock getopt
+        kill reboot poweroff halt
+        hwclock cal column
+        nsenter unshare
+        more rev
+        lscpu lsmem
+        agetty sulogin
+    )
+    for bin in "${utillinux_bins[@]}"; do
+        if copy_host_binary "${bin}"; then
+            prod_count=$((prod_count + 1))
+        fi
     done
 
-    # Compatibility symlinks.
+    # ── shadow (user management) ───────────────────────────
+    local shadow_bins=(
+        passwd useradd userdel usermod
+        groupadd groupdel groupmod
+        chpasswd newgrp chage
+    )
+    for bin in "${shadow_bins[@]}"; do
+        if copy_host_binary "${bin}"; then
+            prod_count=$((prod_count + 1))
+        fi
+    done
+
+    # ── iproute2 (networking) ──────────────────────────────
+    for bin in ip ss; do
+        if copy_host_binary "${bin}"; then
+            prod_count=$((prod_count + 1))
+        fi
+    done
+
+    # ── procps-ng (process & system info) ──────────────────
+    local procps_bins=(
+        ps top free pgrep pkill
+        uptime w vmstat sysctl
+        pmap pidof watch
+    )
+    for bin in "${procps_bins[@]}"; do
+        if copy_host_binary "${bin}"; then
+            prod_count=$((prod_count + 1))
+        fi
+    done
+
+    # ── Text processing (grep, sed, awk) ───────────────────
+    for bin in grep egrep fgrep sed awk gawk; do
+        if copy_host_binary "${bin}"; then
+            prod_count=$((prod_count + 1))
+        fi
+    done
+
+    # ── Other essential tools ──────────────────────────────
+    for bin in less file tar gzip gunzip bzip2 zstd xz vi find xargs diff; do
+        if copy_host_binary "${bin}"; then
+            prod_count=$((prod_count + 1))
+        fi
+    done
+
+    # ── ping/traceroute (from iputils) ─────────────────────
+    for bin in ping traceroute; do
+        if copy_host_binary "${bin}"; then
+            prod_count=$((prod_count + 1))
+        fi
+    done
+
+    log_ok "Production binaries installed (${prod_count} tools)"
+    if [ -n "${prod_missing}" ]; then
+        log_warn "Not found on host:${prod_missing}"
+    fi
+
+    # ── BusyBox (rescue fallback) ─────────────────────────
+    # Keep BusyBox as a last-resort rescue shell. It's NOT used
+    # for normal operation — all tools above are production-grade.
+    # Access via: /usr/bin/busybox sh
+    cp "${BUSYBOX}" "${OUTPUT}/usr/bin/busybox"
+    chmod 755 "${OUTPUT}/usr/bin/busybox"
+    log_ok "BusyBox installed as rescue fallback"
+
+    # Compatibility symlinks — standard FHS layout.
     ln -sfn usr/bin     "${OUTPUT}/bin"
     ln -sfn usr/lib     "${OUTPUT}/lib"
     ln -sfn usr/libexec "${OUTPUT}/sbin"
-
-    log_ok "BusyBox symlinks created (${#applets[@]} applets)"
 
     # ── Staged service daemons ────────────────────────────
     # Copy compiled service daemons and their libraries from
@@ -271,6 +418,170 @@ hosts:  files dns
 EOF
     log_ok "nsswitch.conf created"
 
+    # ── PAM (Pluggable Authentication Modules) ────────────
+    # Production login (util-linux) requires PAM for authentication.
+    # Without PAM libs and config, login silently exits.
+    #
+    # We create a minimal standalone PAM config that doesn't
+    # depend on Arch's chain of system-auth → system-local-login
+    # includes. Only pam_unix.so is needed for /etc/shadow auth.
+    log_info "Installing PAM for login authentication..."
+
+    # PAM libraries (dlopen'd, not visible to ldd).
+    mkdir -p "${OUTPUT}/usr/lib/security"
+    local pam_count=0
+
+    # Core PAM libraries.
+    for pam_lib in libpam.so.0 libpam_misc.so.0; do
+        local host_lib
+        host_lib=$(find /usr/lib /usr/lib64 /lib /lib64 -name "${pam_lib}" -type f 2>/dev/null | head -1)
+        if [ -n "${host_lib}" ] && [ ! -f "${lib_dest}/${pam_lib}" ]; then
+            cp -L "${host_lib}" "${lib_dest}/${pam_lib}"
+            pam_count=$((pam_count + 1))
+        fi
+    done
+
+    # PAM modules — only what we actually use.
+    # pam_unix: authenticates against /etc/shadow (the core one)
+    # pam_permit: unconditional permit (for account/session)
+    # pam_deny: unconditional deny (secure fallback)
+    # pam_nologin: checks /etc/nologin (blocks non-root login)
+    # pam_securetty: restricts root login to secure ttys
+    # pam_env: sets environment variables from /etc/environment
+    # pam_limits: applies resource limits from /etc/security/limits.conf
+    # pam_lastlog2: records last login time
+    # pam_faillock: tracks failed login attempts
+    # pam_warn: logs PAM warnings to syslog
+    for pam_mod in pam_unix.so pam_permit.so pam_deny.so pam_nologin.so \
+                   pam_securetty.so pam_env.so pam_limits.so pam_lastlog2.so \
+                   pam_faillock.so pam_warn.so pam_motd.so pam_mail.so \
+                   pam_keyinit.so pam_loginuid.so pam_namespace.so; do
+        local host_mod
+        host_mod=$(find /usr/lib/security /usr/lib64/security 2>/dev/null -name "${pam_mod}" -type f | head -1)
+        if [ -n "${host_mod:-}" ]; then
+            cp -L "${host_mod}" "${OUTPUT}/usr/lib/security/${pam_mod}"
+            pam_count=$((pam_count + 1))
+        fi
+    done
+
+    # Also copy shared libs that PAM modules depend on. These are
+    # dlopen'd (invisible to ldd of main binaries), so the shared
+    # library resolver above won't find them. Must be listed manually.
+    #
+    # pam_unix.so needs: libcrypt, libaudit, libcap-ng, libtirpc,
+    #   libnsl, libgssapi_krb5, libkrb5, libk5crypto, libcom_err,
+    #   libkrb5support, libkeyutils, libresolv
+    for pam_dep_lib in libcrypt.so.2 libcrypt.so.1 libaudit.so.1 \
+                       libcap-ng.so.0 libtirpc.so.3 libnsl.so.3 \
+                       libgssapi_krb5.so.2 libkrb5.so.3 libk5crypto.so.3 \
+                       libcom_err.so.2 libkrb5support.so.0 libkeyutils.so.1; do
+        local host_dep
+        host_dep=$(find /usr/lib /usr/lib64 /lib /lib64 -name "${pam_dep_lib}" -type f 2>/dev/null | head -1)
+        if [ -n "${host_dep:-}" ] && [ ! -f "${lib_dest}/${pam_dep_lib}" ]; then
+            cp -L "${host_dep}" "${lib_dest}/${pam_dep_lib}"
+            pam_count=$((pam_count + 1))
+        fi
+    done
+
+    # unix_chkpwd: setuid helper that pam_unix.so uses to read
+    # /etc/shadow. Without it, pam_unix CANNOT verify passwords
+    # and login always fails with "Login incorrect".
+    if [ -f /usr/bin/unix_chkpwd ]; then
+        cp -L /usr/bin/unix_chkpwd "${OUTPUT}/usr/bin/unix_chkpwd"
+        chmod 4755 "${OUTPUT}/usr/bin/unix_chkpwd"
+        pam_count=$((pam_count + 1))
+    fi
+    # unix_chkpwd needs libcap-ng
+    for caplib in libcap-ng.so.0; do
+        local host_cap
+        host_cap=$(find /usr/lib /usr/lib64 /lib /lib64 -name "${caplib}" -type f 2>/dev/null | head -1)
+        if [ -n "${host_cap:-}" ] && [ ! -f "${lib_dest}/${caplib}" ]; then
+            cp -L "${host_cap}" "${lib_dest}/${caplib}"
+        fi
+    done
+
+    # PAM config — standalone login config that doesn't depend
+    # on Arch's include chain (system-auth → system-local-login).
+    mkdir -p "${OUTPUT}/etc/pam.d"
+
+    # /etc/pam.d/login — the main login PAM config
+    cat > "${OUTPUT}/etc/pam.d/login" << 'PAMEOF'
+#%PAM-1.0
+# Crolaaso Linux — PAM config for /bin/login
+# Standalone config, no includes to Arch-specific system-auth.
+
+# Authentication: check password against /etc/shadow
+auth       requisite    pam_nologin.so
+auth       required     pam_unix.so
+
+# Account: verify account is valid and not expired
+account    required     pam_unix.so
+
+# Session: set up user session environment
+session    required     pam_unix.so
+
+# Password: handle password changes
+password   required     pam_unix.so sha512 shadow
+PAMEOF
+
+    # /etc/pam.d/other — fallback for any PAM service without
+    # its own config. Deny everything for security.
+    cat > "${OUTPUT}/etc/pam.d/other" << 'PAMEOF'
+#%PAM-1.0
+# Default: deny everything not explicitly configured.
+auth       required     pam_deny.so
+account    required     pam_deny.so
+session    required     pam_deny.so
+password   required     pam_deny.so
+PAMEOF
+
+    # /etc/pam.d/su — needed if su is used
+    cat > "${OUTPUT}/etc/pam.d/su" << 'PAMEOF'
+#%PAM-1.0
+auth       required     pam_unix.so
+account    required     pam_unix.so
+session    required     pam_unix.so
+PAMEOF
+
+    # /etc/pam.d/passwd — needed for password changes
+    cat > "${OUTPUT}/etc/pam.d/passwd" << 'PAMEOF'
+#%PAM-1.0
+password   required     pam_unix.so sha512 shadow
+PAMEOF
+
+    # /etc/security directory for PAM module configs
+    mkdir -p "${OUTPUT}/etc/security"
+
+    # securetty — list of terminals where root can login.
+    # Without this, pam_securetty.so blocks root on all ttys.
+    cat > "${OUTPUT}/etc/securetty" << 'SECEOF'
+# /dev/console — used by init when spawning login directly
+console
+# Virtual consoles
+tty1
+tty2
+tty3
+tty4
+tty5
+tty6
+tty7
+tty8
+# Serial consoles
+ttyS0
+ttyS1
+ttyAMA0
+# QEMU virtio console
+hvc0
+# Pseudoterminals (for SSH, screen, tmux)
+pts/0
+pts/1
+pts/2
+pts/3
+SECEOF
+    chmod 600 "${OUTPUT}/etc/securetty"
+
+    log_ok "PAM installed (${pam_count} modules/libs)"
+
     # ── Service TOML configs ──────────────────────────────
     for toml_file in "${CONFIGS}/services/"*.toml; do
         if [ -f "${toml_file}" ]; then
@@ -315,6 +626,372 @@ EOF
         [ -f "${conf_file}" ] && cp "${conf_file}" "${OUTPUT}/etc/sysctl.d/"
     done
     log_ok "Module and sysctl configs installed"
+
+    # ── Kernel modules ───────────────────────────────────
+    # Install compiled kernel modules (.ko files) into the rootfs.
+    # kmod's modprobe handles .ko.zst natively (unlike BusyBox),
+    # so we keep modules compressed to save disk space.
+    KERNEL_BUILD="${PROJECT_ROOT}/kernel/linux-6.15.4"
+    if [ -f "${KERNEL_BUILD}/modules.order" ]; then
+        log_info "Installing kernel modules..."
+        make -C "${KERNEL_BUILD}" \
+            INSTALL_MOD_PATH="${OUTPUT}" \
+            INSTALL_MOD_STRIP=1 \
+            modules_install 2>&1 | tail -1
+        # Remove the build/source symlinks (they point to the host).
+        rm -f "${OUTPUT}/lib/modules/"*/build
+        rm -f "${OUTPUT}/lib/modules/"*/source
+
+        # Run depmod to generate dependency map files.
+        local kver
+        kver=$(ls "${OUTPUT}/lib/modules/" | head -1)
+        if [ -n "${kver}" ]; then
+            depmod -b "${OUTPUT}" "${kver}" 2>/dev/null || true
+            local dep_lines
+            dep_lines=$(grep -c ':' "${OUTPUT}/lib/modules/${kver}/modules.dep" 2>/dev/null || echo 0)
+            log_ok "depmod: ${dep_lines} dependency entries generated"
+        fi
+
+        local mod_count
+        mod_count=$(find "${OUTPUT}/lib/modules" -name '*.ko*' 2>/dev/null | wc -l)
+        log_ok "Kernel modules installed (${mod_count} modules)"
+    else
+        log_warn "No kernel build found — skipping module install"
+    fi
+
+    # ── Hardware firmware ─────────────────────────────────
+    # Copy firmware blobs that hardware drivers request via
+    # request_firmware(). Without these, drivers load but the
+    # hardware doesn't function (no display, no WiFi, no audio).
+    #
+    # We only copy firmware for the target hardware to keep the
+    # rootfs small. Add entries here for other hardware.
+    log_info "Copying hardware firmware..."
+    mkdir -p "${OUTPUT}/lib/firmware/i915"
+    mkdir -p "${OUTPUT}/lib/firmware/intel/sof"
+    mkdir -p "${OUTPUT}/lib/firmware/intel/sof-tplg"
+
+    local fw_count=0
+
+    # GPU: Intel i915 (TigerLake)
+    for fw in /lib/firmware/i915/tgl_*; do
+        if [ -f "${fw}" ]; then
+            local dest="${OUTPUT}/lib/firmware/i915/$(basename "${fw}" .zst)"
+            if [[ "${fw}" == *.zst ]]; then
+                zstd -d -q -f "${fw}" -o "${dest}" 2>/dev/null && fw_count=$((fw_count + 1))
+            else
+                cp "${fw}" "${dest}" && fw_count=$((fw_count + 1))
+            fi
+        fi
+    done
+
+    # WiFi: Intel iwlwifi (AX201 — QuZ-a0-hr-b0 firmware)
+    mkdir -p "${OUTPUT}/lib/firmware"
+    for fw in /lib/firmware/iwlwifi-QuZ-a0-hr-b0-*.ucode*; do
+        if [ -f "${fw}" ]; then
+            local dest="${OUTPUT}/lib/firmware/$(basename "${fw}" .zst)"
+            if [[ "${fw}" == *.zst ]]; then
+                zstd -d -q -f "${fw}" -o "${dest}" 2>/dev/null && fw_count=$((fw_count + 1))
+            else
+                cp "${fw}" "${dest}" && fw_count=$((fw_count + 1))
+            fi
+        fi
+    done
+
+    # Audio: Intel SOF (TigerLake)
+    for fw in /lib/firmware/intel/sof/sof-tgl*; do
+        if [ -f "${fw}" ]; then
+            local dest="${OUTPUT}/lib/firmware/intel/sof/$(basename "${fw}" .zst)"
+            if [[ "${fw}" == *.zst ]]; then
+                zstd -d -q -f "${fw}" -o "${dest}" 2>/dev/null && fw_count=$((fw_count + 1))
+            else
+                cp "${fw}" "${dest}" && fw_count=$((fw_count + 1))
+            fi
+        fi
+    done
+    # SOF topology files (describe audio routes for the hardware)
+    for fw in /lib/firmware/intel/sof-tplg/sof-tgl-*; do
+        if [ -f "${fw}" ]; then
+            local dest="${OUTPUT}/lib/firmware/intel/sof-tplg/$(basename "${fw}" .zst)"
+            if [[ "${fw}" == *.zst ]]; then
+                zstd -d -q -f "${fw}" -o "${dest}" 2>/dev/null && fw_count=$((fw_count + 1))
+            else
+                cp "${fw}" "${dest}" && fw_count=$((fw_count + 1))
+            fi
+        fi
+    done
+    # SOF HDA generic topology — Tiger Lake with HDA codec uses
+    # skl_hda_dsp_generic machine driver which loads sof-hda-generic-*.tplg
+    for fw in /lib/firmware/intel/sof-tplg/sof-hda-generic*; do
+        if [ -f "${fw}" ]; then
+            local dest="${OUTPUT}/lib/firmware/intel/sof-tplg/$(basename "${fw}" .zst)"
+            if [[ "${fw}" == *.zst ]]; then
+                zstd -d -q -f "${fw}" -o "${dest}" 2>/dev/null && fw_count=$((fw_count + 1))
+            else
+                cp "${fw}" "${dest}" && fw_count=$((fw_count + 1))
+            fi
+        fi
+    done
+
+    # WiFi: Regulatory database (country-specific channel/frequency rules)
+    for reg_fw in /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s; do
+        if [ -f "${reg_fw}" ]; then
+            cp "${reg_fw}" "${OUTPUT}/lib/firmware/"
+            fw_count=$((fw_count + 1))
+        fi
+        # Also check for compressed versions.
+        if [ -f "${reg_fw}.zst" ]; then
+            zstd -d -q -f "${reg_fw}.zst" -o "${OUTPUT}/lib/firmware/$(basename "${reg_fw}")" 2>/dev/null && fw_count=$((fw_count + 1))
+        fi
+    done
+
+    log_ok "Hardware firmware installed (${fw_count} files)"
+
+    # ── System utility scripts ───────────────────────────────
+    # clear command — simple ANSI escape sequence, safe as script
+    cat > "${OUTPUT}/usr/bin/clear" << 'CLEOF'
+#!/bin/bash
+printf '\033[2J\033[H'
+CLEOF
+    chmod +x "${OUTPUT}/usr/bin/clear"
+
+    # NOTE: poweroff/reboot from util-linux work with -f flag
+    # (calls reboot() syscall directly, bypasses systemd).
+    # Proper Rust binaries for graceful poweroff/reboot will
+    # be built as part of the system toolkit.
+
+    # ── Shell environment ──────────────────────────────────
+    # These files make bash feel "complete" — proper prompt,
+    # key bindings, history, colors, terminal support.
+    # Without them, bash works but feels raw and broken.
+    log_info "Setting up shell environment..."
+
+    # /etc/profile — login shell setup (PATH, umask, profile.d)
+    cat > "${OUTPUT}/etc/profile" << 'PROFEOF'
+# /etc/profile — Crolaaso Linux login shell setup
+
+append_path() {
+    case ":$PATH:" in
+        *:"$1":*) ;;
+        *) PATH="${PATH:+$PATH:}$1" ;;
+    esac
+}
+
+append_path '/usr/bin'
+append_path '/usr/sbin'
+export PATH
+unset -f append_path
+
+umask 022
+
+if [ -d /etc/profile.d/ ]; then
+    for profile in /etc/profile.d/*.sh; do
+        [ -r "$profile" ] && . "$profile"
+    done
+    unset profile
+fi
+
+export EDITOR=nano
+export VISUAL=nano
+export HISTSIZE=10000
+export HISTFILESIZE=20000
+export HISTCONTROL=ignoreboth:erasedups
+PROFEOF
+
+    # /etc/bash.bashrc — interactive shell setup
+    cat > "${OUTPUT}/etc/bash.bashrc" << 'RCEOF'
+# /etc/bash.bashrc — Crolaaso Linux interactive shell setup
+[[ $- != *i* ]] && return
+
+# Colored prompt: red for root, green for user
+if [ "$(id -u)" -eq 0 ]; then
+    PS1='\[\033[1;31m\]\u@\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]# '
+else
+    PS1='\[\033[1;32m\]\u@\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]$ '
+fi
+
+# Terminal title for GUI terminal emulators
+case ${TERM} in
+    xterm*|rxvt*|alacritty*|foot*|tmux*|screen*)
+        PROMPT_COMMAND='printf "\033]0;%s@%s:%s\007" "${USER}" "${HOSTNAME%%.*}" "${PWD/#$HOME/\~}"'
+        ;;
+esac
+
+# Color aliases
+alias ls='ls --color=auto'
+alias ll='ls -lah'
+alias la='ls -A'
+alias l='ls -CF'
+alias grep='grep --color=auto'
+alias fgrep='fgrep --color=auto'
+alias egrep='egrep --color=auto'
+
+# Safety aliases
+alias rm='rm -i'
+alias cp='cp -i'
+alias mv='mv -i'
+
+shopt -s histappend
+shopt -s checkwinsize
+
+if [ -r /usr/share/bash-completion/bash_completion ]; then
+    . /usr/share/bash-completion/bash_completion
+fi
+RCEOF
+
+    # /etc/inputrc — readline key bindings
+    cat > "${OUTPUT}/etc/inputrc" << 'INRCEOF'
+# /etc/inputrc — Crolaaso Linux readline configuration
+set meta-flag on
+set input-meta on
+set convert-meta off
+set output-meta on
+set bell-style none
+set show-all-if-ambiguous on
+set completion-ignore-case on
+set colored-stats on
+set mark-directories on
+set mark-symlinked-directories on
+
+$if mode=emacs
+"\e[1~": beginning-of-line
+"\e[4~": end-of-line
+"\e[7~": beginning-of-line
+"\e[8~": end-of-line
+"\eOH":  beginning-of-line
+"\eOF":  end-of-line
+"\e[H":  beginning-of-line
+"\e[F":  end-of-line
+"\e[3~": delete-char
+"\e[2~": quoted-insert
+"\e[5~": history-search-backward
+"\e[6~": history-search-forward
+"\e[1;5C": forward-word
+"\e[1;5D": backward-word
+"\e[5C":   forward-word
+"\e[5D":   backward-word
+"\e\e[C":  forward-word
+"\e\e[D":  backward-word
+"\e[3;5~": kill-word
+"\e.": yank-last-arg
+$endif
+INRCEOF
+
+    # /root/.bashrc — root user shell config
+    mkdir -p "${OUTPUT}/root"
+    cat > "${OUTPUT}/root/.bashrc" << 'ROOTRCEOF'
+# Source system bashrc
+[ -f /etc/bash.bashrc ] && . /etc/bash.bashrc
+ROOTRCEOF
+
+    # /root/.bash_profile — login shell sources .bashrc
+    cat > "${OUTPUT}/root/.bash_profile" << 'ROOTPROFEOF'
+# Source .bashrc for login shells too
+[ -f ~/.bashrc ] && . ~/.bashrc
+ROOTPROFEOF
+
+    # /home/user — same for regular user
+    mkdir -p "${OUTPUT}/home/user"
+    cp "${OUTPUT}/root/.bashrc" "${OUTPUT}/home/user/.bashrc"
+    cp "${OUTPUT}/root/.bash_profile" "${OUTPUT}/home/user/.bash_profile"
+    chown -R 1000:1000 "${OUTPUT}/home/user"
+
+    # /etc/profile.d/ — modular login scripts
+    mkdir -p "${OUTPUT}/etc/profile.d"
+
+    # Terminfo — terminal capability database. Without this,
+    # ncurses apps (less, top, htop) can't control the terminal.
+    mkdir -p "${OUTPUT}/usr/share/terminfo/l" \
+             "${OUTPUT}/usr/share/terminfo/x" \
+             "${OUTPUT}/usr/share/terminfo/v"
+    for ti in /usr/share/terminfo/l/linux \
+              /usr/share/terminfo/v/vt100 \
+              /usr/share/terminfo/x/xterm \
+              /usr/share/terminfo/x/xterm-256color; do
+        if [ -f "${ti}" ]; then
+            cp "${ti}" "${OUTPUT}${ti}"
+        fi
+    done
+
+    # /etc/os-release — system identification
+    cat > "${OUTPUT}/etc/os-release" << 'OSREOF'
+NAME="Crolaaso Linux"
+ID=crolaaso
+VERSION="0.1"
+VERSION_ID="0.1"
+PRETTY_NAME="Crolaaso Linux 0.1"
+HOME_URL="https://crolaaso.dev"
+OSREOF
+
+    # /etc/nsswitch.conf — name service switch
+    cat > "${OUTPUT}/etc/nsswitch.conf" << 'NSSEOF'
+passwd: files
+group:  files
+shadow: files
+hosts:  files dns
+NSSEOF
+
+    # /etc/resolv.conf — DNS resolver (Cloudflare + Google)
+    cat > "${OUTPUT}/etc/resolv.conf" << 'DNSEOF'
+nameserver 1.1.1.1
+nameserver 8.8.8.8
+DNSEOF
+
+    # Locale — default to UTF-8
+    mkdir -p "${OUTPUT}/etc"
+    echo "LANG=C.UTF-8" > "${OUTPUT}/etc/locale.conf"
+
+    # Timezone — default to UTC (user changes later)
+    ln -sf /usr/share/zoneinfo/UTC "${OUTPUT}/etc/localtime" 2>/dev/null || true
+    echo "UTC" > "${OUTPUT}/etc/timezone"
+
+    log_ok "Shell environment configured"
+
+    # ── Missing commands (copy from host) ─────────────────
+    # Commands that every production Linux system needs but
+    # aren't part of coreutils/util-linux/procps-ng.
+    log_info "Copying essential commands..."
+    local cmd_count=0
+    for cmd in which nano hostname htop lspci lsusb curl; do
+        local host_cmd
+        host_cmd=$(command -v "${cmd}" 2>/dev/null || true)
+        if [ -n "${host_cmd}" ] && [ -f "${host_cmd}" ]; then
+            cp -L "${host_cmd}" "${OUTPUT}/usr/bin/${cmd}"
+            cmd_count=$((cmd_count + 1))
+        fi
+    done
+    # e2fsprogs tools
+    for cmd in mkfs.ext4 e2fsck fsck.ext4 tune2fs; do
+        local host_cmd
+        host_cmd=$(command -v "${cmd}" 2>/dev/null || true)
+        if [ -n "${host_cmd}" ] && [ -f "${host_cmd}" ]; then
+            cp -L "${host_cmd}" "${OUTPUT}/usr/bin/${cmd}"
+            cmd_count=$((cmd_count + 1))
+        fi
+    done
+    log_ok "Essential commands installed (${cmd_count})"
+
+    # Resolve shared library dependencies for newly added commands.
+    # These commands may need libraries not already in the rootfs.
+    log_info "Resolving dependencies for new commands..."
+    local lib_dest="${OUTPUT}/usr/lib"
+    local new_dep_count=0
+    for bin in "${OUTPUT}"/usr/bin/nano "${OUTPUT}"/usr/bin/curl \
+               "${OUTPUT}"/usr/bin/htop "${OUTPUT}"/usr/bin/lspci \
+               "${OUTPUT}"/usr/bin/lsusb "${OUTPUT}"/usr/bin/hostname; do
+        [ -f "${bin}" ] || continue
+        local needed
+        needed=$(ldd "${bin}" 2>/dev/null | grep "=> /" | awk '{print $3}' || true)
+        for dep in ${needed}; do
+            local dep_name
+            dep_name=$(basename "${dep}")
+            if [ ! -f "${lib_dest}/${dep_name}" ]; then
+                cp -L "${dep}" "${lib_dest}/${dep_name}" 2>/dev/null && \
+                    new_dep_count=$((new_dep_count + 1))
+            fi
+        done
+    done
+    log_ok "New library dependencies resolved (${new_dep_count})"
 
     # ── D-Bus config ──────────────────────────────────────
     if [ -f "${CONFIGS}/dbus/system.conf" ]; then

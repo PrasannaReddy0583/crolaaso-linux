@@ -230,13 +230,67 @@ boot_disk() {
     echo "════════════════════════════════════════════"
     echo ""
 
-    # Use pflash for OVMF (not -bios). This is the correct way
-    # to do UEFI in QEMU — pflash exposes the firmware as NOR
-    # flash, allowing UEFI variable storage to persist.
+    # Extract the root PARTUUID from the disk image's partition table.
+    # sgdisk prints GUID for partition 2; blkid needs the loop device
+    # which we don't want to set up here. Instead, read the fstab we
+    # embedded in the image — it has the correct PARTUUID.
+    #
+    # For QEMU, we use -kernel + -append to pass the kernel command
+    # line directly. EFISTUB without efibootmgr NVRAM entries can't
+    # receive a cmdline from OVMF. True EFISTUB boot (where the
+    # firmware executes the kernel from ESP with stored boot vars)
+    # is tested on real hardware via efibootmgr after USB boot.
+    #
+    # This approach still tests everything important:
+    #   - Root filesystem mounted from real disk partition
+    #   - /etc/fstab parsing with real PARTUUIDs
+    #   - vfat module loading for /boot mount
+    #   - Login gate on a persistent rootfs
+
+    # Find root PARTUUID from the embedded fstab.
+    local root_partuuid=""
+    root_partuuid=$(python3 -c "
+import subprocess, re
+result = subprocess.run(
+    ['sgdisk', '--info=2', '${disk_img}'],
+    capture_output=True, text=True)
+for line in result.stdout.splitlines():
+    m = re.search(r'Partition unique GUID: (.+)', line)
+    if m:
+        print(m.group(1).strip().lower())
+        break
+" 2>/dev/null || true)
+
+    local root_arg=""
+    if [ -n "${root_partuuid}" ]; then
+        root_arg="root=PARTUUID=${root_partuuid}"
+        log_ok "Root PARTUUID: ${root_partuuid}"
+    else
+        # Fallback: use virtio device directly.
+        root_arg="root=/dev/vda2"
+        log_warn "Could not read PARTUUID — using /dev/vda2"
+    fi
+
+    log_info "Booting QEMU (disk mode)..."
+    log_info "  Kernel:  ${KERNEL}"
+    log_info "  Disk:    ${disk_img}"
+    log_info "  Root:    ${root_arg}"
+    log_info "  Memory:  ${MEM}, CPUs: ${CPUS}"
+    echo ""
+    echo "════════════════════════════════════════════"
+    echo "  Press Ctrl+A then X to exit QEMU"
+    echo "════════════════════════════════════════════"
+    echo ""
+
+    # UEFI firmware (pflash) + kernel loaded by QEMU + disk as rootfs.
+    # The kernel mounts root from the disk partition, fstab handles
+    # /boot (ESP), and the login gate authenticates users.
     qemu-system-x86_64 \
         -drive if=pflash,format=raw,readonly=on,file="${OVMF_CODE}" \
         -drive if=pflash,format=raw,file="${vars_local}" \
         -drive file="${disk_img}",format=raw,if=virtio \
+        -kernel "${KERNEL}" \
+        -append "${root_arg} rw init=/usr/bin/crolaaso-init ${console_args} loglevel=4" \
         -m "${MEM}" \
         -smp "${CPUS}" \
         -cpu host \

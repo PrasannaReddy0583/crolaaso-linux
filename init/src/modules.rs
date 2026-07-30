@@ -38,19 +38,28 @@ const MODPROBE_PATH: &str = "/usr/bin/modprobe";
 
 // ─── Public API ──────────────────────────────────────────
 
-/// Load all kernel modules specified in configuration files,
-/// then trigger coldplug uevents for auto-detection.
+/// Load all kernel modules specified in configuration files.
+///
+/// Note: we no longer trigger coldplug uevents here. The old
+/// approach walked /sys/devices/ and wrote "add" to every uevent
+/// file, but with kmod (production modprobe), each uevent triggers
+/// real module loading work — causing the boot to hang for tens of
+/// seconds. All needed modules are listed in /etc/modules-load.d/
+/// and kmod resolves their dependencies automatically.
+///
+/// If we need auto-detection of unlisted hardware in the future,
+/// the proper solution is udevd (or a minimal equivalent), not a
+/// brute-force sysfs walk.
 pub fn load_all() {
     // When there is no /lib/modules directory, the kernel was compiled
     // with all drivers built-in (=y) or we are in an initramfs without
-    // modules. Skip both config-driven and coldplug loading — calling
-    // modprobe would only produce misleading errors on stderr.
+    // modules. Skip loading — calling modprobe would only produce
+    // misleading errors on stderr.
     if !Path::new("/lib/modules").exists() {
         return;
     }
 
     load_from_config();
-    trigger_coldplug();
 }
 
 // ─── Static Module Loading ───────────────────────────────

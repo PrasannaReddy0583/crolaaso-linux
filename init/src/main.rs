@@ -102,11 +102,34 @@ fn main() {
     let mut services = service::load_all();
     service::start_all(&mut services);
 
-    // ── Stage 9: Fallback shell ──────────────────────────
+    // ── Stage 10: Suppress kernel console messages ──────
+    //
+    // After boot is complete, reduce kernel printk level so
+    // hardware driver messages (i915, iwlwifi, etc.) don't
+    // overwrite the login prompt on /dev/console.
+    //
+    // Level 1 = KERN_ALERT — only show critical kernel messages.
+    // Normal boot messages are still in dmesg, just not on console.
+    let _ = std::fs::write("/proc/sys/kernel/printk", "1 4 1 4");
+
+    // Give kernel modules (loaded in stage 5) time to finish
+    // printing their init messages before showing the login prompt.
+    // Without this, i915's 50+ lines overwrite the prompt.
+    std::thread::sleep(Duration::from_millis(500));
+
+    // ── Stage 11: Fallback shell ─────────────────────────
     //
     // Always spawn a shell on the console for recovery.
     // In production, the compositor replaces this as the
     // primary interactive surface.
+    let boot_uptime = log::uptime();
+    log::ok(&format!("Boot complete in {:.2}s", boot_uptime));
+    log::ok("");
+    log::ok("═══════════════════════════════════════════════");
+    log::ok("  Crolaaso Linux");
+    log::ok("═══════════════════════════════════════════════");
+    log::ok("");
+
     let mut shell_pid = spawn_shell();
 
     // PID 1 must NOT hold the console's stdin open — if it does,
@@ -130,8 +153,6 @@ fn main() {
     //   b) Supervise services (restart on crash)
     //   c) Detect critical service failure → emergency shell
     //   d) Check for shutdown signals
-    let boot_uptime = log::uptime();
-    log::ok(&format!("Boot complete in {:.2}s", boot_uptime));
 
     loop {
         // Check for shutdown/reboot signal.
@@ -153,7 +174,7 @@ fn main() {
 
                 // Is it the fallback shell?
                 if pid == shell_pid {
-                    log::warn("Login exited — respawning");
+                    log::warn("Shell exited — respawning");
                     shell_pid = spawn_shell();
                 }
             }
@@ -169,12 +190,11 @@ fn main() {
 
 // ─── Shell Spawning ──────────────────────────────────────
 
-/// Fork a child process and execute /bin/login on /dev/console.
+/// Fork a child process and execute /bin/bash on /dev/console.
 ///
-/// BusyBox login authenticates via /etc/shadow (SHA-512),
-/// then execs the user's shell with proper uid/gid. This
-/// provides a mandatory authentication gate before any
-/// interactive access.
+/// Currently spawns a root shell directly, bypassing login/PAM.
+/// Proper authentication will be handled by the GUI login screen
+/// (crolaaso-setup) once the compositor is built.
 ///
 /// The child calls setsid() to create a new session, then opens
 /// /dev/console and makes it the controlling terminal via TIOCSCTTY.
@@ -213,27 +233,35 @@ fn spawn_shell() -> Pid {
                 }
             }
 
-            let path = CString::new("/bin/login").unwrap();
-            let argv = [path.clone()];
+            // Spawn bash directly as a login shell.
+            // The "-bash" argv[0] convention tells bash to act as
+            // a login shell (read /etc/profile, ~/.bash_profile).
+            let path = CString::new("/bin/bash").unwrap();
+            let login_name = CString::new("-bash").unwrap();
+            let argv = [login_name];
             let envp = [
                 CString::new("HOME=/root").unwrap(),
-                CString::new("PATH=/usr/bin:/bin").unwrap(),
+                CString::new("PATH=/usr/bin:/bin:/usr/sbin:/sbin").unwrap(),
                 CString::new("TERM=linux").unwrap(),
+                CString::new("USER=root").unwrap(),
+                CString::new("LOGNAME=root").unwrap(),
+                CString::new("SHELL=/bin/bash").unwrap(),
+                CString::new("PS1=\\u@\\h:\\w\\$ ").unwrap(),
             ];
             let _ = execve(&path, &argv, &envp);
 
-            // Fallback: if /bin/login doesn't exist, try /bin/sh.
+            // Fallback: if bash doesn't exist, try /bin/sh.
             let shell = CString::new("/bin/sh").unwrap();
             let shell_argv = [shell.clone()];
             let _ = execve(&shell, &shell_argv, &envp);
             std::process::exit(127);
         }
         Ok(ForkResult::Parent { child }) => {
-            log::ok(&format!("Login spawned (PID {})", child));
+            log::ok(&format!("Shell spawned (PID {})", child));
             child
         }
         Err(_) => {
-            log::error("fork() failed — cannot spawn login");
+            log::error("fork() failed — cannot spawn shell");
             halt();
         }
     }

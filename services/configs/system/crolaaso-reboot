@@ -1,0 +1,13 @@
+#!/bin/bash
+# /usr/bin/crolaaso-reboot — Reboot the system
+#
+# Sends SIGUSR1 to PID 1 (crolaaso-init), which triggers
+# the clean shutdown sequence followed by reboot instead of poweroff.
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "reboot: must be root" >&2
+    exit 1
+fi
+
+echo "Rebooting..."
+kill -USR1 1

@@ -29,7 +29,7 @@ PROJECT_ROOT="$(dirname "${SCRIPT_DIR}")"
 KERNEL="${PROJECT_ROOT}/kernel/linux-6.15.4/arch/x86/boot/bzImage"
 ROOTFS="${PROJECT_ROOT}/services/_first-boot-rootfs"
 OUTPUT="${SCRIPT_DIR}/_crolaaso-disk.img"
-DISK_SIZE_MB=512
+DISK_SIZE_MB=4096
 
 # ─── Argument Parsing ────────────────────────────────────
 
@@ -206,9 +206,17 @@ log_ok "Kernel installed (root PARTUUID=${ROOT_PARTUUID})"
 # shell can run.
 
 cat > "${MOUNT_ESP}/startup.nsh" << EOF
-\\EFI\\BOOT\\BOOTX64.EFI root=PARTUUID=${ROOT_PARTUUID} rw init=/usr/bin/crolaaso-init console=ttyS0 console=tty0 loglevel=4
+\\EFI\\BOOT\\BOOTX64.EFI root=PARTUUID=${ROOT_PARTUUID} rootwait rw init=/usr/bin/crolaaso-init console=ttyS0 console=tty0 loglevel=4
 EOF
 log_ok "EFI startup script written"
+
+# Save the kernel command line for manual efibootmgr registration.
+# When dd-ing to USB, EFISTUB has no built-in command line.
+# The user must run efibootmgr from their host OS to register
+# the boot entry with the correct command line.
+echo "root=PARTUUID=${ROOT_PARTUUID} rootwait rw init=/usr/bin/crolaaso-init console=ttyS0 console=tty0 loglevel=4" \
+    > "${MOUNT_ESP}/cmdline.txt"
+log_ok "Kernel cmdline saved to ESP/cmdline.txt"
 
 # ─── Step 8: Copy rootfs ─────────────────────────────────
 
@@ -239,6 +247,12 @@ umount "${MOUNT_ROOT}"
 MOUNT_ROOT=""
 losetup -d "${LOOP}"
 LOOP=""
+
+# Fix ownership — sudo creates root-owned files, but the user
+# needs to read the image without sudo (e.g. for QEMU).
+if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then
+    chown "${SUDO_UID}:${SUDO_GID}" "${OUTPUT}"
+fi
 log_ok "Disk image finalized"
 
 # ─── Report ──────────────────────────────────────────────

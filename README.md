@@ -34,9 +34,11 @@ no package manager, no systemd, no legacy compatibility layers.
 
 | Component | Language | Status | Description |
 |-----------|----------|--------|-------------|
-| **Kernel** | C (config only) | ✅ Built | Linux 6.15.4 with PREEMPT_RT, laptop-specific config |
-| **crolaaso-init** | Rust | 🔶 Milestone 1 | PID 1: mount, log, setup, shell, reap |
-| **crolaaso-compositor** | Rust | ⬜ Planned | Wayland compositor with GPU-direct rendering |
+| **Kernel** | C (config only) | ✅ Built | Linux 6.15.4, universal x86_64 config |
+| **crolaaso-init** | Rust | ✅ Built | PID 1: mount, services, shutdown, signal handling |
+| **crolaaso-procmgr** | Rust | ✅ Built | cgroup v2 process manager, OOM protection, app-nap |
+| **Base System** | C | ✅ Built | 45+ packages from source (bash, coreutils, curl, iwd, etc.) |
+| **crolaaso-compositor** | Rust | 🔶 In Progress | Wayland compositor with GPU-direct rendering |
 | **crolaaso-installer** | Rust | ⬜ Planned | UEFI-aware disk partitioner and OS installer |
 
 ## Building

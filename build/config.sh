@@ -23,8 +23,13 @@ export WORK="${BUILD_ROOT}/_work"
 # -mtune=generic: schedule instructions for "average" CPU
 # -pipe: use pipes instead of temp files (faster compilation)
 # -fstack-protector-strong: security hardening
-export CFLAGS="-O2 -march=x86-64 -mtune=generic -pipe -fstack-protector-strong"
-export CXXFLAGS="${CFLAGS}"
+# -std=gnu17: Required for GCC 14+. Many GNU packages (bash, patch,
+#   which) use K&R C declarations where foo() means "unspecified args".
+#   In C23 (GCC 16 default), foo() means "zero args" → build failure.
+#   gnu17 is what Arch, Fedora, and Debian use for system builds.
+# -Wno-error: Don't let warnings (const-qual, pointer-type) abort builds.
+export CFLAGS="-O2 -march=x86-64 -mtune=generic -pipe -fstack-protector-strong -std=gnu17 -Wno-error"
+export CXXFLAGS="-O2 -march=x86-64 -mtune=generic -pipe -fstack-protector-strong -Wno-error"
 export LDFLAGS="-Wl,-O1 -Wl,--as-needed"
 
 # Use all available cores for parallel builds

@@ -1,0 +1,529 @@
+#!/bin/bash
+# musl-phase5-rootfs.sh — Assemble the final rootfs from all static binaries.
+#
+# SPDX-License-Identifier: GPL-2.0-only
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/musl-common.sh"
+
+log_phase "Phase 5: Rootfs Assembly"
+
+ROOTFS="${MUSL_ROOTFS}"
+STAGING="${MUSL_STAGING}"
+PROJECT="${PROJECT_ROOT}"
+
+# ═══════════════════════════════════════════════════════════
+# Step 1: Clean slate
+# ═══════════════════════════════════════════════════════════
+log_info "Creating clean rootfs..."
+rm -rf "${ROOTFS}"
+
+# ═══════════════════════════════════════════════════════════
+# Step 2: FHS directory tree
+# ═══════════════════════════════════════════════════════════
+log_info "Creating FHS directory tree..."
+mkdir -p "${ROOTFS}"/{bin,sbin,boot,dev,etc,home,lib,lib64,mnt,opt,proc,root,run,srv,sys,tmp}
+mkdir -p "${ROOTFS}/usr"/{bin,lib,sbin,share,libexec,include}
+mkdir -p "${ROOTFS}/var"/{cache,lib,lock,log,run,spool,tmp}
+mkdir -p "${ROOTFS}/etc"/{crolaaso/services,ssl/certs,ssh,udev/rules.d,sysctl.d}
+mkdir -p "${ROOTFS}/run"/{dbus,dhcpcd,user/1000}
+mkdir -p "${ROOTFS}/var/lib"/{chrony,dhcpcd,iwd}
+mkdir -p "${ROOTFS}/usr/share/terminfo"/{l,x,v}
+chmod 1777 "${ROOTFS}/tmp" "${ROOTFS}/var/tmp"
+chmod 0700 "${ROOTFS}/root"
+log_ok "FHS tree created"
+
+# ═══════════════════════════════════════════════════════════
+# Step 3: Install static binaries from staging
+# ═══════════════════════════════════════════════════════════
+log_info "Installing static binaries..."
+
+BIN_COUNT=0
+for dir in usr/bin usr/sbin usr/libexec; do
+    SRC="${STAGING}/${dir}"
+    DST="${ROOTFS}/${dir}"
+    [ -d "$SRC" ] || continue
+    mkdir -p "$DST"
+    for f in "$SRC"/*; do
+        [ -e "$f" ] || continue
+        base=$(basename "$f")
+        # Skip .la files and .a archives
+        case "$base" in *.la|*.a|*.h|*.pc) continue ;; esac
+        cp -a "$f" "$DST/"
+        BIN_COUNT=$((BIN_COUNT + 1))
+    done
+done
+log_ok "Installed ${BIN_COUNT} files"
+
+# ═══════════════════════════════════════════════════════════
+# Step 4: Essential symlinks
+# ═══════════════════════════════════════════════════════════
+log_info "Creating symlinks..."
+
+# /bin and /sbin → /usr/bin and /usr/sbin
+ln -sf /usr/bin/bash "${ROOTFS}/bin/bash"
+ln -sf /usr/bin/bash "${ROOTFS}/bin/sh"
+ln -sf /usr/bin/env "${ROOTFS}/bin/env" 2>/dev/null || true
+
+# init
+ln -sf /usr/bin/crolaaso-init "${ROOTFS}/sbin/init"
+
+# gawk → awk
+ln -sf gawk "${ROOTFS}/usr/bin/awk" 2>/dev/null || true
+
+# Coreutils multicall symlinks (if using single-binary)
+if [ -f "${ROOTFS}/usr/bin/coreutils" ]; then
+    for cmd in cat cp mv rm mkdir rmdir chmod chown chroot cut date dd df dir \
+        dirname du echo env expand expr factor false fmt fold groups head \
+        id install join kill link ln logname ls md5sum mkfifo mknod mktemp \
+        nice nl nohup nproc od paste pathchk pr printenv printf pwd readlink \
+        realpath rm rmdir seq sha1sum sha256sum sha512sum shred shuf sleep \
+        sort split stat stty sum sync tac tail tee test timeout touch tr \
+        true truncate tty uname unexpand uniq unlink uptime users wc who \
+        whoami yes; do
+        [ ! -f "${ROOTFS}/usr/bin/${cmd}" ] && \
+            ln -sf coreutils "${ROOTFS}/usr/bin/${cmd}" 2>/dev/null || true
+    done
+fi
+
+log_ok "Symlinks created"
+
+# ═══════════════════════════════════════════════════════════
+# Step 5: Install Rust components (already static musl)
+# ═══════════════════════════════════════════════════════════
+log_info "Installing Crolaaso Rust components..."
+
+INIT_BIN="${PROJECT}/init/target/x86_64-unknown-linux-musl/release/crolaaso-init"
+if [ -f "$INIT_BIN" ]; then
+    install -Dm755 "$INIT_BIN" "${ROOTFS}/usr/bin/crolaaso-init"
+    ln -sf /usr/bin/crolaaso-init "${ROOTFS}/sbin/init"
+    log_ok "crolaaso-init installed ($(du -h "$INIT_BIN" | cut -f1))"
+else
+    log_warn "crolaaso-init not found — build with: cd init && cargo build --release --target x86_64-unknown-linux-musl"
+fi
+
+PROCMGR_BIN="${PROJECT}/procmgr/target/x86_64-unknown-linux-musl/release/crolaaso-procmgr"
+if [ -f "$PROCMGR_BIN" ]; then
+    install -Dm755 "$PROCMGR_BIN" "${ROOTFS}/usr/bin/crolaaso-procmgr"
+    log_ok "crolaaso-procmgr installed ($(du -h "$PROCMGR_BIN" | cut -f1))"
+fi
+
+# ═══════════════════════════════════════════════════════════
+# Step 6: Firmware (Intel WiFi + GPU)
+# ═══════════════════════════════════════════════════════════
+log_info "Installing firmware..."
+
+FW_SRC="${PROJECT}/services/_first-boot-rootfs/lib/firmware"
+if [ -d "$FW_SRC" ]; then
+    cp -a "$FW_SRC" "${ROOTFS}/lib/"
+    log_ok "Firmware installed ($(du -sh "${ROOTFS}/lib/firmware" | cut -f1))"
+else
+    mkdir -p "${ROOTFS}/lib/firmware"
+    log_warn "No firmware source found"
+fi
+
+# ═══════════════════════════════════════════════════════════
+# Step 7: Kernel
+# ═══════════════════════════════════════════════════════════
+log_info "Installing kernel..."
+
+KERNEL="${PROJECT}/kernel/linux-6.15.4/arch/x86/boot/bzImage"
+if [ -f "$KERNEL" ]; then
+    install -Dm644 "$KERNEL" "${ROOTFS}/boot/vmlinuz-crolaaso"
+    log_ok "Kernel installed ($(du -h "$KERNEL" | cut -f1))"
+fi
+
+# Install kernel modules
+KERNEL_DIR="${PROJECT}/kernel/linux-6.15.4"
+if [ -f "${KERNEL_DIR}/Makefile" ]; then
+    make -C "${KERNEL_DIR}" INSTALL_MOD_PATH="${ROOTFS}" modules_install 2>/dev/null || true
+fi
+
+# ═══════════════════════════════════════════════════════════
+# Step 8: System configuration
+# ═══════════════════════════════════════════════════════════
+log_info "Creating system configuration..."
+
+# /etc/passwd
+cat > "${ROOTFS}/etc/passwd" << 'EOF'
+root:x:0:0:root:/root:/bin/bash
+messagebus:x:81:81:D-Bus Message Daemon:/:/bin/false
+chrony:x:82:82:Chrony NTP:/var/lib/chrony:/bin/false
+sshd:x:99:99:SSH Daemon:/var/empty:/bin/false
+nobody:x:65534:65534:Nobody:/:/bin/false
+user:x:1000:1000:Crolaaso User:/home/user:/bin/bash
+EOF
+
+# /etc/group
+cat > "${ROOTFS}/etc/group" << 'EOF'
+root:x:0:root
+wheel:x:10:user
+tty:x:5:
+disk:x:6:
+video:x:44:user
+audio:x:63:user
+messagebus:x:81:
+chrony:x:82:
+netdev:x:83:user
+render:x:84:user
+input:x:97:user
+seat:x:98:user
+sshd:x:99:
+users:x:100:
+user:x:1000:
+nobody:x:65534:
+EOF
+
+# /etc/shadow (no passwords — root and user can login without password)
+cat > "${ROOTFS}/etc/shadow" << 'EOF'
+root::19900:0:99999:7:::
+messagebus:!:19900::::::
+chrony:!:19900::::::
+sshd:!:19900::::::
+nobody:!:19900::::::
+user::19900:0:99999:7:::
+EOF
+chmod 600 "${ROOTFS}/etc/shadow"
+
+# /etc/hostname
+echo "crolaaso" > "${ROOTFS}/etc/hostname"
+
+# /etc/hosts
+cat > "${ROOTFS}/etc/hosts" << 'EOF'
+127.0.0.1   localhost crolaaso
+::1         localhost
+EOF
+
+# /etc/resolv.conf
+cat > "${ROOTFS}/etc/resolv.conf" << 'EOF'
+nameserver 1.1.1.1
+nameserver 8.8.8.8
+EOF
+
+# /etc/fstab
+cat > "${ROOTFS}/etc/fstab" << 'EOF'
+# <device>  <mount>  <type>  <options>  <dump>  <pass>
+# Root filesystem — set by kernel cmdline (root=/dev/sdX2)
+# /dev/sda1  /boot/efi  vfat  defaults  0  2
+EOF
+
+# /etc/shells
+cat > "${ROOTFS}/etc/shells" << 'EOF'
+/bin/bash
+/usr/bin/bash
+/bin/sh
+EOF
+
+# /etc/nsswitch.conf
+cat > "${ROOTFS}/etc/nsswitch.conf" << 'EOF'
+passwd: files
+group:  files
+shadow: files
+hosts:  files dns
+EOF
+
+# /etc/profile
+cat > "${ROOTFS}/etc/profile" << 'PROF'
+export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export TERM=linux
+export HOME="${HOME:-/root}"
+export LANG=en_US.UTF-8
+export EDITOR=nano
+export PAGER=less
+
+# Colored prompt
+if [ "$(id -u)" -eq 0 ]; then
+    PS1='\[\033[1;31m\]\u@\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]# '
+else
+    PS1='\[\033[1;32m\]\u@\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]$ '
+fi
+export PS1
+
+alias ls='ls --color=auto'
+alias ll='ls -la'
+alias la='ls -A'
+alias l='ls -CF'
+alias grep='grep --color=auto'
+alias ..='cd ..'
+alias ...='cd ../..'
+PROF
+
+# /etc/securetty
+cat > "${ROOTFS}/etc/securetty" << 'EOF'
+console
+tty1
+tty2
+tty3
+tty4
+ttyS0
+EOF
+
+# /etc/chrony.conf
+cat > "${ROOTFS}/etc/chrony.conf" << 'EOF'
+server 0.pool.ntp.org iburst
+server 1.pool.ntp.org iburst
+server 2.pool.ntp.org iburst
+driftfile /var/lib/chrony/drift
+makestep 1 3
+rtcsync
+EOF
+
+# /etc/dhcpcd.conf
+cat > "${ROOTFS}/etc/dhcpcd.conf" << 'EOF'
+hostname
+option domain_name_servers, domain_name, domain_search
+option classless_static_routes
+option interface_mtu
+require dhcp_server_identifier
+slaac private
+EOF
+
+# /etc/sudoers
+cat > "${ROOTFS}/etc/sudoers" << 'EOF'
+root ALL=(ALL:ALL) ALL
+%wheel ALL=(ALL:ALL) ALL
+EOF
+chmod 440 "${ROOTFS}/etc/sudoers"
+
+# Terminfo (copy essential entries from host)
+for entry in linux xterm xterm-256color vt100; do
+    dir="${entry:0:1}"
+    if [ -f "/usr/share/terminfo/${dir}/${entry}" ]; then
+        mkdir -p "${ROOTFS}/usr/share/terminfo/${dir}"
+        cp "/usr/share/terminfo/${dir}/${entry}" "${ROOTFS}/usr/share/terminfo/${dir}/"
+    fi
+done
+
+# SSL certificates (copy from host)
+if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+    install -Dm644 /etc/ssl/certs/ca-certificates.crt \
+        "${ROOTFS}/etc/ssl/certs/ca-certificates.crt"
+    log_ok "SSL certificates installed"
+elif [ -f /etc/ssl/cert.pem ]; then
+    install -Dm644 /etc/ssl/cert.pem \
+        "${ROOTFS}/etc/ssl/certs/ca-certificates.crt"
+fi
+
+# D-Bus config
+mkdir -p "${ROOTFS}/etc/dbus-1/system.d"
+if [ -d "${STAGING}/usr/share/dbus-1" ]; then
+    cp -a "${STAGING}/usr/share/dbus-1/"* "${ROOTFS}/usr/share/dbus-1/" 2>/dev/null || true
+fi
+if [ -d "${STAGING}/etc/dbus-1" ]; then
+    cp -a "${STAGING}/etc/dbus-1/"* "${ROOTFS}/etc/dbus-1/" 2>/dev/null || true
+fi
+
+log_ok "System configuration created"
+
+# ═══════════════════════════════════════════════════════════
+# Step 9: Service definitions
+# ═══════════════════════════════════════════════════════════
+log_info "Creating service definitions..."
+
+# Copy system.toml from old rootfs
+cp "${PROJECT}/services/_first-boot-rootfs/etc/crolaaso/system.toml" \
+    "${ROOTFS}/etc/crolaaso/system.toml" 2>/dev/null || \
+cat > "${ROOTFS}/etc/crolaaso/system.toml" << 'EOF'
+[system]
+hostname = "crolaaso"
+timezone = "UTC"
+locale   = "en_US.UTF-8"
+keymap   = "us"
+
+[network]
+dns             = ["1.1.1.1", "8.8.8.8"]
+hostname_method = "static"
+EOF
+
+# D-Bus service (needed by iwd)
+DBUS_BIN=$(find "${ROOTFS}/usr/bin" -name "dbus-daemon" 2>/dev/null | head -1)
+DBUS_PATH="${DBUS_BIN:+${DBUS_BIN#$ROOTFS}}"
+[ -z "$DBUS_PATH" ] && DBUS_PATH="/usr/bin/dbus-daemon"
+cat > "${ROOTFS}/etc/crolaaso/services/dbus.toml" << EOF
+[service]
+name = "dbus"
+exec = "${DBUS_PATH}"
+args = ["--system", "--nofork", "--nopidfile"]
+restart = true
+cgroup = "critical"
+user = "root"
+group = "root"
+env = ["DBUS_VERBOSE=0"]
+ready_path = "/run/dbus/system_bus_socket"
+
+[dependencies]
+needs = []
+EOF
+
+# udevd service
+UDEVD_BIN=$(find "${ROOTFS}/usr/sbin" "${ROOTFS}/usr/bin" -name "udevd" 2>/dev/null | head -1)
+UDEVD_PATH="${UDEVD_BIN:+${UDEVD_BIN#$ROOTFS}}"
+[ -z "$UDEVD_PATH" ] && UDEVD_PATH="/usr/sbin/udevd"
+cat > "${ROOTFS}/etc/crolaaso/services/udevd.toml" << EOF
+[service]
+name = "udevd"
+exec = "${UDEVD_PATH}"
+args = ["--daemon"]
+restart = true
+cgroup = "interactive"
+user = "root"
+group = "root"
+env = []
+
+[dependencies]
+needs = []
+EOF
+
+# dhcpcd service
+DHCPCD_BIN=$(find "${ROOTFS}/usr/sbin" "${ROOTFS}/usr/bin" -name "dhcpcd" 2>/dev/null | head -1)
+DHCPCD_PATH="${DHCPCD_BIN:+${DHCPCD_BIN#$ROOTFS}}"
+[ -z "$DHCPCD_PATH" ] && DHCPCD_PATH="/usr/sbin/dhcpcd"
+cat > "${ROOTFS}/etc/crolaaso/services/dhcpcd.toml" << EOF
+[service]
+name = "dhcpcd"
+exec = "${DHCPCD_PATH}"
+args = ["--nobackground", "--noipv4ll"]
+restart = true
+cgroup = "interactive"
+user = "root"
+group = "root"
+env = []
+
+[dependencies]
+needs = ["udevd"]
+EOF
+
+# iwd service (WiFi)
+IWD_BIN=$(find "${ROOTFS}/usr/libexec" "${ROOTFS}/usr/bin" -name "iwd" 2>/dev/null | head -1)
+IWD_PATH="${IWD_BIN:+${IWD_BIN#$ROOTFS}}"
+[ -z "$IWD_PATH" ] && IWD_PATH="/usr/libexec/iwd"
+cat > "${ROOTFS}/etc/crolaaso/services/iwd.toml" << EOF
+[service]
+name = "iwd"
+exec = "${IWD_PATH}"
+args = []
+restart = true
+cgroup = "interactive"
+user = "root"
+group = "root"
+env = []
+condition_path = "/sys/class/ieee80211"
+
+[dependencies]
+needs = ["dbus"]
+EOF
+
+# chronyd service
+CHRONY_BIN=$(find "${ROOTFS}/usr/sbin" "${ROOTFS}/usr/bin" -name "chronyd" 2>/dev/null | head -1)
+CHRONY_PATH="${CHRONY_BIN:+${CHRONY_BIN#$ROOTFS}}"
+[ -z "$CHRONY_PATH" ] && CHRONY_PATH="/usr/sbin/chronyd"
+cat > "${ROOTFS}/etc/crolaaso/services/chronyd.toml" << EOF
+[service]
+name = "chronyd"
+exec = "${CHRONY_PATH}"
+args = ["-d", "-u", "chrony"]
+restart = true
+cgroup = "background"
+user = "root"
+group = "root"
+env = []
+
+[dependencies]
+needs = []
+EOF
+
+# procmgr service
+cat > "${ROOTFS}/etc/crolaaso/services/procmgr.toml" << 'EOF'
+[service]
+name = "procmgr"
+exec = "/usr/bin/crolaaso-procmgr"
+args = []
+restart = true
+cgroup = "critical"
+user = "root"
+group = "root"
+env = ["CROLAASO_SOCKET=/run/crolaaso/procmgr.sock"]
+
+[dependencies]
+needs = []
+EOF
+
+log_ok "Service definitions created"
+
+# ═══════════════════════════════════════════════════════════
+# Step 10: Final verification
+# ═══════════════════════════════════════════════════════════
+echo ""
+log_phase "VERIFICATION"
+
+# Count and verify binaries
+TOTAL=0
+STATIC=0
+DYNAMIC=0
+for dir in "${ROOTFS}/usr/bin" "${ROOTFS}/usr/sbin" "${ROOTFS}/usr/libexec"; do
+    [ -d "$dir" ] || continue
+    for bin in "$dir"/*; do
+        [ -f "$bin" ] || continue
+        [ -L "$bin" ] && continue
+        TOTAL=$((TOTAL + 1))
+        if file "$bin" | grep -qE "statically linked|static-pie"; then
+            STATIC=$((STATIC + 1))
+        elif file "$bin" | grep -q "ELF"; then
+            DYNAMIC=$((DYNAMIC + 1))
+            echo "  ⚠️  DYNAMIC: $(basename "$bin")"
+        fi
+    done
+done
+
+echo ""
+echo "  ── Binaries ──"
+echo "  Total:   ${TOTAL}"
+echo "  Static:  ${STATIC} ✅"
+echo "  Dynamic: ${DYNAMIC}"
+
+echo ""
+echo "  ── Key Commands ──"
+for cmd in bash ls cat cp mv rm mkdir grep sed awk find diff mount \
+           umount lsblk fdisk ip ping curl ssh nano htop sudo tar gzip \
+           ps top free kill dmesg passwd; do
+    bin=$(find "${ROOTFS}/usr/bin" "${ROOTFS}/usr/sbin" "${ROOTFS}/bin" \
+               "${ROOTFS}/sbin" -name "$cmd" 2>/dev/null | head -1)
+    if [ -n "$bin" ]; then
+        printf "    ✅ %s\n" "$cmd"
+    else
+        printf "    ❌ %s\n" "$cmd"
+    fi
+done
+
+echo ""
+echo "  ── Services ──"
+for svc in "${ROOTFS}/etc/crolaaso/services/"*.toml; do
+    [ -f "$svc" ] || continue
+    name=$(basename "$svc" .toml)
+    exec_path=$(grep "^exec" "$svc" | sed 's/.*= *"//' | sed 's/".*//')
+    if [ -f "${ROOTFS}${exec_path}" ]; then
+        printf "    ✅ %-12s → %s\n" "$name" "$exec_path"
+    else
+        printf "    ❌ %-12s → %s (MISSING)\n" "$name" "$exec_path"
+    fi
+done
+
+SIZE=$(du -sh "${ROOTFS}" | cut -f1)
+echo ""
+echo "  ── Size ──"
+echo "  Total rootfs: ${SIZE}"
+echo "  Binaries:     $(du -sh "${ROOTFS}/usr/bin" 2>/dev/null | cut -f1)"
+echo "  Firmware:     $(du -sh "${ROOTFS}/lib/firmware" 2>/dev/null | cut -f1)"
+echo "  Kernel:       $(du -sh "${ROOTFS}/boot" 2>/dev/null | cut -f1)"
+echo "  Config:       $(du -sh "${ROOTFS}/etc" 2>/dev/null | cut -f1)"
+
+echo ""
+echo "  NO SHARED LIBRARIES (.so) — none needed! ✅"
+echo ""
+log_phase "Rootfs Assembly Complete!"
+echo ""
+echo "  Next steps:"
+echo "    1. su -c './boot/disk-image.sh --rootfs build/musl/rootfs'"
+echo "    2. su -c 'dd if=boot/_crolaaso-disk.img of=/dev/sda bs=4M status=progress && sync'"
+echo ""

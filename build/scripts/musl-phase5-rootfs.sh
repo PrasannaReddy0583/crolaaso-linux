@@ -74,12 +74,17 @@ log_ok "Installed ${BIN_COUNT} files"
 
 # Install musl dynamic linker for dynamic binaries (kmod, mount, etc.)
 # These link only against libc.so — the musl loader + libc are one file.
-MUSL_LD="/usr/lib/musl/lib/ld-musl-x86_64.so.1"
-if [ -f "$MUSL_LD" ]; then
+MUSL_LD=""
+for p in /usr/lib/ld-musl-x86_64.so.1 /lib/ld-musl-x86_64.so.1 /usr/lib/musl/lib/ld-musl-x86_64.so.1; do
+    [ -f "$p" ] && MUSL_LD="$p" && break
+done
+if [ -n "$MUSL_LD" ]; then
     install -Dm755 "$MUSL_LD" "${ROOTFS}/lib/ld-musl-x86_64.so.1"
-    # libc.so is the same file — create symlink
-    ln -sf /lib/ld-musl-x86_64.so.1 "${ROOTFS}/lib/libc.so"
-    log_ok "musl dynamic linker installed (for kmod, mount, etc.)"
+    # libc.so is the same file — musl's loader IS libc
+    ln -sf ld-musl-x86_64.so.1 "${ROOTFS}/lib/libc.so"
+    log_ok "musl dynamic linker installed from $MUSL_LD"
+else
+    log_warn "musl dynamic linker not found! Dynamic binaries will crash."
 fi
 
 # ═══════════════════════════════════════════════════════════

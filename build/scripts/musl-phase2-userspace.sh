@@ -85,12 +85,43 @@ if ! is_built "util-linux" "${UTILLINUX_VER}"; then
     cd "${MUSL_WORK}/util-linux-${UTILLINUX_VER}"
 
     musl_configure \
-        --disable-all-programs \
         --disable-pylibmount \
         --disable-makeinstall-chown \
         --disable-makeinstall-setuid \
         --disable-asciidoc \
         --disable-poman \
+        --disable-login \
+        --disable-su \
+        --disable-sulogin \
+        --disable-nologin \
+        --disable-chfn-chsh \
+        --disable-last \
+        --disable-utmpdump \
+        --disable-mesg \
+        --disable-write \
+        --disable-cramfs \
+        --disable-bfs \
+        --disable-minix \
+        --disable-pg \
+        --disable-raw \
+        --disable-fdformat \
+        --disable-lsfd \
+        --disable-lslogins \
+        --disable-wdctl \
+        --disable-setpriv \
+        --disable-hardlink \
+        --disable-scriptutils \
+        --disable-cal \
+        --disable-logger \
+        --disable-pipesz \
+        --disable-waitpid \
+        --disable-enosys \
+        --disable-irqtop \
+        --disable-lsirq \
+        --disable-lsns \
+        --disable-eject \
+        --disable-uuidd \
+        --disable-liblastlog2 \
         --without-systemd \
         --without-udev \
         --without-python \
@@ -99,27 +130,7 @@ if ! is_built "util-linux" "${UTILLINUX_VER}"; then
         --without-ncursesw \
         --without-ncurses \
         --without-tinfo \
-        --without-slang \
-        --enable-libuuid \
-        --enable-libblkid \
-        --enable-libsmartcols \
-        --enable-libfdisk \
-        --enable-libmount \
-        --enable-mount \
-        --enable-losetup \
-        --enable-fsck \
-        --enable-fdisks \
-        --enable-swapon \
-        --enable-lsblk \
-        --enable-lscpu \
-        --enable-switch_root \
-        --enable-dmesg \
-        --enable-kill \
-        --enable-hwclock \
-        --enable-agetty \
-        --enable-blkid \
-        --enable-rfkill \
-        --enable-rename
+        --without-slang
 
     musl_make
     musl_install

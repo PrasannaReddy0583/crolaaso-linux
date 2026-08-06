@@ -87,6 +87,37 @@ else
     log_warn "musl dynamic linker not found! Dynamic binaries will crash."
 fi
 
+# ── Install udev rules + helpers (CRITICAL for hardware) ──
+# Without these, udevd does nothing: no module loading, no WiFi, no hotplug
+if [ -d "${STAGING}/usr/lib/udev" ]; then
+    mkdir -p "${ROOTFS}/usr/lib/udev/rules.d"
+    cp -a "${STAGING}/usr/lib/udev/"* "${ROOTFS}/usr/lib/udev/"
+    UDEV_RULES=$(ls "${ROOTFS}/usr/lib/udev/rules.d/" 2>/dev/null | wc -l)
+    UDEV_HELPERS=$(find "${ROOTFS}/usr/lib/udev" -maxdepth 1 -type f -executable 2>/dev/null | wc -l)
+    log_ok "udev: ${UDEV_RULES} rules + ${UDEV_HELPERS} helpers installed"
+fi
+
+# ── Install data directories from staging ──
+# nano syntax highlighting
+if [ -d "${STAGING}/usr/share/nano" ]; then
+    mkdir -p "${ROOTFS}/usr/share/nano"
+    cp -a "${STAGING}/usr/share/nano/"* "${ROOTFS}/usr/share/nano/"
+    log_ok "nano syntax highlighting installed"
+fi
+
+# bash completions
+if [ -d "${STAGING}/usr/share/bash-completion" ]; then
+    mkdir -p "${ROOTFS}/usr/share/bash-completion"
+    cp -a "${STAGING}/usr/share/bash-completion/"* "${ROOTFS}/usr/share/bash-completion/"
+    log_ok "bash completions installed"
+fi
+
+# dhcpcd hooks
+if [ -d "${STAGING}/usr/share/dhcpcd" ]; then
+    mkdir -p "${ROOTFS}/usr/share/dhcpcd"
+    cp -a "${STAGING}/usr/share/dhcpcd/"* "${ROOTFS}/usr/share/dhcpcd/"
+fi
+
 # ═══════════════════════════════════════════════════════════
 # Step 4: Essential symlinks
 # ═══════════════════════════════════════════════════════════
@@ -470,6 +501,54 @@ env = []
 needs = []
 EOF
 
+# udev-trigger: coldplug hardware after udevd is running
+# This is what Ubuntu/systemd does with systemd-udev-trigger.service
+cat > "${ROOTFS}/usr/sbin/udev-coldplug" << 'SCRIPT'
+#!/bin/sh
+# Trigger device events so udevd loads appropriate kernel modules
+/usr/bin/udevadm trigger --type=subsystems --action=add
+/usr/bin/udevadm trigger --type=devices --action=add
+/usr/bin/udevadm settle --timeout=30
+# After settle, WiFi/bluetooth/GPU modules should be loaded
+exec sleep infinity
+SCRIPT
+chmod +x "${ROOTFS}/usr/sbin/udev-coldplug"
+
+cat > "${ROOTFS}/etc/crolaaso/services/udev-trigger.toml" << 'EOF'
+[service]
+name = "udev-trigger"
+exec = "/usr/sbin/udev-coldplug"
+args = []
+restart = false
+cgroup = "interactive"
+user = "root"
+group = "root"
+env = []
+
+[dependencies]
+needs = ["udevd"]
+EOF
+
+# Also create modules-load.d for essential modules
+mkdir -p "${ROOTFS}/etc/modules-load.d"
+cat > "${ROOTFS}/etc/modules-load.d/network.conf" << 'EOF'
+# WiFi (Intel)
+iwlwifi
+iwlmvm
+# WiFi stack
+cfg80211
+mac80211
+EOF
+
+cat > "${ROOTFS}/etc/modules-load.d/base.conf" << 'EOF'
+# Loop device (for disk images)
+loop
+# Virtual console
+vt
+EOF
+
+log_ok "udev-trigger service + modules-load.d created"
+
 # dhcpcd service
 DHCPCD_BIN=$(find "${ROOTFS}/usr/sbin" "${ROOTFS}/usr/bin" -name "dhcpcd" 2>/dev/null | head -1)
 DHCPCD_PATH="${DHCPCD_BIN:+${DHCPCD_BIN#$ROOTFS}}"
@@ -506,7 +585,7 @@ env = []
 condition_path = "/sys/class/ieee80211"
 
 [dependencies]
-needs = ["dbus"]
+needs = ["dbus", "udev-trigger"]
 EOF
 
 # chronyd service

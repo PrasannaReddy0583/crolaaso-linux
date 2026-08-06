@@ -40,21 +40,47 @@ log_ok "FHS tree created"
 log_info "Installing static binaries..."
 
 BIN_COUNT=0
-for dir in usr/bin usr/sbin usr/libexec; do
+# Binaries to SKIP: host-contaminated or unwanted library utilities
+SKIP_BINS="pcre2grep pcre2test xmlwf lzmadec lzmainfo"
+for dir in usr/bin usr/sbin usr/libexec bin sbin; do
     SRC="${STAGING}/${dir}"
-    DST="${ROOTFS}/${dir}"
+    # Map staging bin/sbin → rootfs usr/bin/usr/sbin (FHS merged layout)
+    case "$dir" in
+        bin)  DST="${ROOTFS}/usr/bin" ;;
+        sbin) DST="${ROOTFS}/usr/sbin" ;;
+        *)    DST="${ROOTFS}/${dir}" ;;
+    esac
     [ -d "$SRC" ] || continue
     mkdir -p "$DST"
     for f in "$SRC"/*; do
         [ -e "$f" ] || continue
         base=$(basename "$f")
-        # Skip .la files and .a archives
+        # Skip .la files, .a archives
         case "$base" in *.la|*.a|*.h|*.pc) continue ;; esac
+        # Skip junk binaries
+        case " $SKIP_BINS " in *" $base "*) log_info "Skipping junk: $base"; continue ;; esac
+        # Skip host-contaminated binaries (linked against glibc, not musl)
+        if file "$f" | grep -q "interpreter /lib64/ld-linux"; then
+            log_warn "Skipping HOST binary: $base (glibc, not musl!)"
+            continue
+        fi
+        # Don't overwrite if already exists (usr/bin takes priority)
+        [ -f "$DST/$base" ] && continue
         cp -a "$f" "$DST/"
         BIN_COUNT=$((BIN_COUNT + 1))
     done
 done
 log_ok "Installed ${BIN_COUNT} files"
+
+# Install musl dynamic linker for dynamic binaries (kmod, mount, etc.)
+# These link only against libc.so — the musl loader + libc are one file.
+MUSL_LD="/usr/lib/musl/lib/ld-musl-x86_64.so.1"
+if [ -f "$MUSL_LD" ]; then
+    install -Dm755 "$MUSL_LD" "${ROOTFS}/lib/ld-musl-x86_64.so.1"
+    # libc.so is the same file — create symlink
+    ln -sf /lib/ld-musl-x86_64.so.1 "${ROOTFS}/lib/libc.so"
+    log_ok "musl dynamic linker installed (for kmod, mount, etc.)"
+fi
 
 # ═══════════════════════════════════════════════════════════
 # Step 4: Essential symlinks
@@ -485,8 +511,9 @@ echo "  Dynamic: ${DYNAMIC}"
 echo ""
 echo "  ── Key Commands ──"
 for cmd in bash ls cat cp mv rm mkdir grep sed awk find diff mount \
-           umount lsblk fdisk ip ping curl ssh nano htop sudo tar gzip \
-           ps top free kill dmesg passwd; do
+           umount lsblk fdisk sfdisk mkswap blkid mkfs.ext4 rfkill \
+           ip ping curl ssh nano htop sudo tar gzip \
+           ps top free kill dmesg passwd useradd groupadd; do
     bin=$(find "${ROOTFS}/usr/bin" "${ROOTFS}/usr/sbin" "${ROOTFS}/bin" \
                "${ROOTFS}/sbin" -name "$cmd" 2>/dev/null | head -1)
     if [ -n "$bin" ]; then
@@ -517,9 +544,36 @@ echo "  Binaries:     $(du -sh "${ROOTFS}/usr/bin" 2>/dev/null | cut -f1)"
 echo "  Firmware:     $(du -sh "${ROOTFS}/lib/firmware" 2>/dev/null | cut -f1)"
 echo "  Kernel:       $(du -sh "${ROOTFS}/boot" 2>/dev/null | cut -f1)"
 echo "  Config:       $(du -sh "${ROOTFS}/etc" 2>/dev/null | cut -f1)"
+echo "  Modules:      $(du -sh "${ROOTFS}/lib/modules" 2>/dev/null | cut -f1)"
 
 echo ""
-echo "  NO SHARED LIBRARIES (.so) — none needed! ✅"
+echo "  ── Runtime ──"
+if [ -f "${ROOTFS}/lib/ld-musl-x86_64.so.1" ]; then
+    echo "    ✅ musl dynamic linker installed"
+else
+    echo "    ❌ musl dynamic linker MISSING — dynamic binaries will crash!"
+fi
+if [ -f "${ROOTFS}/lib/libc.so" ]; then
+    echo "    ✅ libc.so symlink"
+else
+    echo "    ❌ libc.so MISSING"
+fi
+
+echo ""
+# Warn about any glibc-linked binaries that slipped through
+HOST_BINS=0
+for dir in "${ROOTFS}/usr/bin" "${ROOTFS}/usr/sbin"; do
+    [ -d "$dir" ] || continue
+    for bin in "$dir"/*; do
+        [ -f "$bin" ] || continue
+        [ -L "$bin" ] && continue
+        if file "$bin" | grep -q "interpreter /lib64/ld-linux"; then
+            echo "  🔴 HOST GLIBC: $(basename "$bin") — will crash!"
+            HOST_BINS=$((HOST_BINS + 1))
+        fi
+    done
+done
+[ $HOST_BINS -eq 0 ] && echo "  ✅ No host glibc binaries — clean rootfs"
 echo ""
 log_phase "Rootfs Assembly Complete!"
 echo ""

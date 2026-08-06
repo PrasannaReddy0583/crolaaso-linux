@@ -140,7 +140,7 @@ musl_configure() {
         # Ensure link mode uses static
         sed -i 's|^predep_objects=.*|predep_objects=""|' libtool
         sed -i 's|^postdep_objects=.*|postdep_objects=""|' libtool
-        sed -i 's|^compiler_lib_search_path=.*|compiler_lib_search_path="'"${MUSL_STAGING}/usr/lib"'"|' libtool
+        sed -i 's|^compiler_lib_search_path=.*|compiler_lib_search_path="-L'"${MUSL_STAGING}/usr/lib"'"|' libtool
         # Force -all-static in link mode
         sed -i 's|^link_static_flag=.*|link_static_flag="-static"|' libtool
     fi

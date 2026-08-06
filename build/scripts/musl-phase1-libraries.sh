@@ -157,6 +157,9 @@ if ! is_built "ncurses" "${NCURSES_VER}"; then
     # curses.h compatibility — ensure headers actually exist
     # ncurses widec may install to ncursesw/ or flat; handle both
     if [ -d "${MUSL_STAGING}/usr/include/ncursesw" ]; then
+        # ncurses installs curses.h (not ncurses.h) into ncursesw/ — create alias
+        ln -sf curses.h "${MUSL_STAGING}/usr/include/ncursesw/ncurses.h"
+        # Top-level symlinks for packages that include <curses.h> or <ncurses.h>
         ln -sf ncursesw/curses.h "${MUSL_STAGING}/usr/include/curses.h"
         ln -sf ncursesw/ncurses.h "${MUSL_STAGING}/usr/include/ncurses.h"
         ln -sf ncursesw/term.h "${MUSL_STAGING}/usr/include/term.h"

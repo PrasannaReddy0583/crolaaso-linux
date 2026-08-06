@@ -84,52 +84,48 @@ if ! is_built "util-linux" "${UTILLINUX_VER}"; then
     extract "util-linux-${UTILLINUX_VER}.tar.xz"
     cd "${MUSL_WORK}/util-linux-${UTILLINUX_VER}"
 
-    NCURSES_CFLAGS="-I${MUSL_STAGING}/usr/include -I${MUSL_STAGING}/usr/include/ncursesw" \
-    NCURSES_LIBS="-L${MUSL_STAGING}/usr/lib -lncursesw" \
     musl_configure \
-        --disable-pam \
-        --disable-login \
-        --disable-su \
-        --disable-sulogin \
-        --disable-nologin \
+        --disable-all-programs \
         --disable-pylibmount \
         --disable-makeinstall-chown \
         --disable-makeinstall-setuid \
+        --disable-asciidoc \
+        --disable-poman \
         --without-systemd \
         --without-udev \
         --without-python \
         --without-cap-ng \
         --without-btrfs \
-        --with-ncurses \
-        --disable-all-programs \
-        --enable-mount \
-        --enable-umount \
-        --enable-lsblk \
-        --enable-fdisk \
-        --enable-sfdisk \
-        --enable-kill \
-        --enable-dmesg \
-        --enable-hwclock \
-        --enable-losetup \
-        --enable-blkid \
-        --enable-fsck \
-        --enable-mkswap \
-        --enable-swaplabel \
-        --enable-agetty \
-        --enable-switch_root \
-        --enable-renice \
-        --enable-lscpu \
+        --without-ncursesw \
+        --without-ncurses \
+        --without-tinfo \
+        --without-slang \
         --enable-libuuid \
         --enable-libblkid \
         --enable-libsmartcols \
         --enable-libfdisk \
-        --enable-libmount
+        --enable-libmount \
+        --enable-mount \
+        --enable-losetup \
+        --enable-fsck \
+        --enable-fdisks \
+        --enable-swapon \
+        --enable-lsblk \
+        --enable-lscpu \
+        --enable-switch_root \
+        --enable-dmesg \
+        --enable-kill \
+        --enable-hwclock \
+        --enable-agetty \
+        --enable-blkid \
+        --enable-rfkill \
+        --enable-rename
 
     musl_make
     musl_install
 
     # Verify key binaries
-    for b in mount umount lsblk fdisk dmesg kill blkid; do
+    for b in mount umount lsblk fdisk sfdisk dmesg kill blkid mkswap swapoff hwclock agetty switch_root fsck losetup lscpu; do
         bin=$(find "${MUSL_STAGING}" -name "$b" -not -path "*/work/*" 2>/dev/null | head -1)
         if [ -n "$bin" ]; then
             verify_static "$bin"
@@ -345,6 +341,7 @@ if ! is_built "procps-ng" "${PROCPS_VER}"; then
 
     NCURSES_CFLAGS="-I${MUSL_STAGING}/usr/include -I${MUSL_STAGING}/usr/include/ncursesw" \
     NCURSES_LIBS="-L${MUSL_STAGING}/usr/lib -lncursesw" \
+    CFLAGS="${CFLAGS} ${CPPFLAGS} -include stdbool.h" \
     musl_configure \
         --disable-modern-top \
         --with-ncurses \

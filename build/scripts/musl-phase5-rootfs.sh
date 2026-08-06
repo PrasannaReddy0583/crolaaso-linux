@@ -118,6 +118,58 @@ if [ -f "${ROOTFS}/usr/bin/coreutils" ]; then
     done
 fi
 
+# ── Shutdown / Reboot / Poweroff / Halt ──
+# crolaaso-init (PID 1) handles:
+#   SIGTERM/SIGINT → poweroff
+#   SIGUSR1        → reboot
+cat > "${ROOTFS}/usr/sbin/shutdown" << 'SCRIPT'
+#!/bin/sh
+case "${1:--h}" in
+    -r|--reboot|reboot)  kill -USR1 1 ;;
+    *)                   kill -TERM 1 ;;
+esac
+SCRIPT
+chmod +x "${ROOTFS}/usr/sbin/shutdown"
+
+cat > "${ROOTFS}/usr/sbin/reboot" << 'SCRIPT'
+#!/bin/sh
+echo "Rebooting..."
+sync
+kill -USR1 1
+SCRIPT
+chmod +x "${ROOTFS}/usr/sbin/reboot"
+
+cat > "${ROOTFS}/usr/sbin/poweroff" << 'SCRIPT'
+#!/bin/sh
+echo "Powering off..."
+sync
+kill -TERM 1
+SCRIPT
+chmod +x "${ROOTFS}/usr/sbin/poweroff"
+
+ln -sf poweroff "${ROOTFS}/usr/sbin/halt"
+log_ok "shutdown/reboot/poweroff/halt created"
+
+# ── hostname ──
+cat > "${ROOTFS}/usr/bin/hostname" << 'SCRIPT'
+#!/bin/sh
+if [ -n "$1" ]; then
+    echo "$1" > /proc/sys/kernel/hostname
+else
+    cat /proc/sys/kernel/hostname
+fi
+SCRIPT
+chmod +x "${ROOTFS}/usr/bin/hostname"
+
+# ── Convenience symlinks ──
+# vi → nano (users expect vi to exist)
+ln -sf nano "${ROOTFS}/usr/bin/vi"
+# ping6 → ping (iputils handles both)
+ln -sf ping "${ROOTFS}/usr/bin/ping6"
+# doas → sudo (already done but ensure)
+ln -sf doas "${ROOTFS}/usr/bin/sudo" 2>/dev/null || true
+log_ok "hostname, vi, ping6, sudo symlinks created"
+
 log_ok "Symlinks created"
 
 # ═══════════════════════════════════════════════════════════
@@ -465,7 +517,7 @@ cat > "${ROOTFS}/etc/crolaaso/services/chronyd.toml" << EOF
 [service]
 name = "chronyd"
 exec = "${CHRONY_PATH}"
-args = ["-d", "-u", "chrony"]
+args = ["-d"]
 restart = true
 cgroup = "background"
 user = "root"
@@ -473,7 +525,7 @@ group = "root"
 env = []
 
 [dependencies]
-needs = []
+needs = ["dhcpcd"]
 EOF
 
 # procmgr service
@@ -529,8 +581,9 @@ echo ""
 echo "  ── Key Commands ──"
 for cmd in bash ls cat cp mv rm mkdir grep sed awk find diff mount \
            umount lsblk fdisk sfdisk mkswap blkid mkfs.ext4 rfkill \
-           ip ping curl ssh nano htop sudo tar gzip \
-           ps top free kill dmesg passwd useradd groupadd; do
+           ip ping ping6 curl ssh nano vi htop sudo tar gzip \
+           ps top free kill dmesg passwd useradd groupadd \
+           shutdown reboot poweroff hostname; do
     bin=$(find "${ROOTFS}/usr/bin" "${ROOTFS}/usr/sbin" "${ROOTFS}/bin" \
                "${ROOTFS}/sbin" -name "$cmd" 2>/dev/null | head -1)
     if [ -n "$bin" ]; then

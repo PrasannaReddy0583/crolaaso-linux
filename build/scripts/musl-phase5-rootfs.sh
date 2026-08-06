@@ -299,6 +299,8 @@ driftfile /var/lib/chrony/drift
 makestep 1 3
 rtcsync
 EOF
+mkdir -p "${ROOTFS}/var/lib/chrony"
+chown 82:82 "${ROOTFS}/var/lib/chrony"
 
 # /etc/dhcpcd.conf
 cat > "${ROOTFS}/etc/dhcpcd.conf" << 'EOF'
@@ -336,13 +338,23 @@ elif [ -f /etc/ssl/cert.pem ]; then
         "${ROOTFS}/etc/ssl/certs/ca-certificates.crt"
 fi
 
-# D-Bus config
+# D-Bus config — MUST create target dirs first
 mkdir -p "${ROOTFS}/etc/dbus-1/system.d"
+mkdir -p "${ROOTFS}/usr/share/dbus-1/system.d"
+mkdir -p "${ROOTFS}/usr/share/dbus-1/system-services"
 if [ -d "${STAGING}/usr/share/dbus-1" ]; then
-    cp -a "${STAGING}/usr/share/dbus-1/"* "${ROOTFS}/usr/share/dbus-1/" 2>/dev/null || true
+    cp -a "${STAGING}/usr/share/dbus-1/"* "${ROOTFS}/usr/share/dbus-1/"
+    log_ok "dbus: /usr/share/dbus-1/system.conf installed"
 fi
 if [ -d "${STAGING}/etc/dbus-1" ]; then
     cp -a "${STAGING}/etc/dbus-1/"* "${ROOTFS}/etc/dbus-1/" 2>/dev/null || true
+fi
+# dbus system.conf expects 'messagebus' user — add it
+if ! grep -q '^messagebus:' "${ROOTFS}/etc/passwd" 2>/dev/null; then
+    echo 'messagebus:x:81:81:D-Bus Message Daemon:/:/bin/false' >> "${ROOTFS}/etc/passwd"
+    echo 'messagebus:!:1::::::' >> "${ROOTFS}/etc/shadow"
+    echo 'messagebus:x:81:' >> "${ROOTFS}/etc/group"
+    log_ok "dbus: messagebus user created"
 fi
 
 log_ok "System configuration created"
@@ -395,7 +407,7 @@ cat > "${ROOTFS}/etc/crolaaso/services/udevd.toml" << EOF
 [service]
 name = "udevd"
 exec = "${UDEVD_PATH}"
-args = ["--daemon"]
+args = []
 restart = true
 cgroup = "interactive"
 user = "root"

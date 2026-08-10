@@ -201,6 +201,44 @@ ln -sf ping "${ROOTFS}/usr/bin/ping6"
 ln -sf doas "${ROOTFS}/usr/bin/sudo" 2>/dev/null || true
 log_ok "hostname, vi, ping6, sudo symlinks created"
 
+# ── sysinfo: lightweight neofetch-style system info ──
+cat > "${ROOTFS}/usr/bin/sysinfo" << 'SCRIPT'
+#!/bin/sh
+R='\033[1;31m' G='\033[1;32m' B='\033[1;34m' Y='\033[1;33m'
+C='\033[1;36m' W='\033[1;37m' D='\033[0;37m' N='\033[0m'
+
+# Gather info
+KERN=$(uname -r)
+ARCH=$(uname -m)
+HOST=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname)
+UP=$(awk '{d=int($1/86400);h=int($1%86400/3600);m=int($1%3600/60)
+  if(d>0)printf "%dd %dh %dm",d,h,m; else if(h>0)printf "%dh %dm",h,m
+  else printf "%dm",m}' /proc/uptime)
+CPU=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2 | sed 's/^ //')
+CORES=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)
+MEM=$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{
+  printf "%dM / %dM", (t-a)/1024, t/1024}' /proc/meminfo)
+DISK=$(df -h / 2>/dev/null | awk 'NR==2{printf "%s / %s (%s)", $3, $2, $5}')
+PKGS=$(ls /usr/bin /usr/sbin 2>/dev/null | wc -l)
+SHELL_V=$(bash --version 2>/dev/null | head -1 | sed 's/.*version \([^ ]*\).*/\1/')
+
+printf "\n"
+printf "  ${R}   ██████╗${N}   ${W}${HOST}${N}\n"
+printf "  ${R}  ██╔════╝${N}   ${D}─────────────────────────${N}\n"
+printf "  ${R}  ██║     ${N}   ${B}OS${N}       Crolaaso Linux 0.1\n"
+printf "  ${R}  ██║     ${N}   ${B}Kernel${N}   ${KERN}\n"
+printf "  ${R}  ╚██████╗${N}   ${B}Arch${N}     ${ARCH}\n"
+printf "  ${R}   ╚═════╝${N}   ${B}Uptime${N}   ${UP}\n"
+printf "               ${B}Shell${N}    bash ${SHELL_V}\n"
+printf "               ${B}CPU${N}      ${CPU} (${CORES})\n"
+printf "               ${B}Memory${N}   ${MEM}\n"
+printf "               ${B}Disk${N}     ${DISK}\n"
+printf "               ${B}Packages${N} ${PKGS} commands\n"
+printf "\n"
+SCRIPT
+chmod +x "${ROOTFS}/usr/bin/sysinfo"
+log_ok "sysinfo command created"
+
 log_ok "Symlinks created"
 
 # ═══════════════════════════════════════════════════════════
@@ -337,31 +375,132 @@ shadow: files
 hosts:  files dns
 EOF
 
-# /etc/profile
+# /etc/profile — login shell initialization
 cat > "${ROOTFS}/etc/profile" << 'PROF'
-export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-export TERM=linux
-export HOME="${HOME:-/root}"
+# ── Path ──
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# ── Locale & Terminal ──
 export LANG=en_US.UTF-8
+export TERM="${TERM:-linux}"
 export EDITOR=nano
 export PAGER=less
+export LESS="-R -F -X"
 
-# Colored prompt
+# ── Home ──
+export HOME="${HOME:-/root}"
+cd "$HOME" 2>/dev/null
+
+# ── History ──
+export HISTSIZE=5000
+export HISTFILESIZE=10000
+export HISTCONTROL=ignoredups:erasedups
+export HISTTIMEFORMAT="%F %T  "
+shopt -s histappend 2>/dev/null
+
+# ── Prompt ──
 if [ "$(id -u)" -eq 0 ]; then
-    PS1='\[\033[1;31m\]\u@\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]# '
+    PS1='\[\033[1;31m\]\u\[\033[0;37m\]@\[\033[1;33m\]\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]# '
 else
-    PS1='\[\033[1;32m\]\u@\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]$ '
+    PS1='\[\033[1;32m\]\u\[\033[0;37m\]@\[\033[1;33m\]\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]$ '
 fi
 export PS1
 
+# ── Aliases ──
 alias ls='ls --color=auto'
-alias ll='ls -la'
+alias ll='ls -lAh'
 alias la='ls -A'
 alias l='ls -CF'
 alias grep='grep --color=auto'
+alias fgrep='fgrep --color=auto'
+alias egrep='egrep --color=auto'
+alias diff='diff --color=auto'
+alias ip='ip --color=auto'
 alias ..='cd ..'
 alias ...='cd ../..'
+alias df='df -h'
+alias du='du -h'
+alias free='free -h'
+alias mkdir='mkdir -pv'
+alias cls='clear'
+
+# ── Colors for ls ──
+if [ -x /usr/bin/dircolors ]; then
+    eval "$(dircolors -b)" 2>/dev/null
+fi
+
+# ── Bash completion ──
+if [ -f /usr/share/bash-completion/bash_completion ]; then
+    . /usr/share/bash-completion/bash_completion
+fi
+
+# ── Tab completion settings ──
+bind 'set show-all-if-ambiguous on' 2>/dev/null
+bind 'set completion-ignore-case on' 2>/dev/null
+
+# ── Source bashrc for interactive shells ──
+[ -f /etc/bashrc ] && . /etc/bashrc
 PROF
+
+# /etc/bashrc — interactive non-login shell config
+cat > "${ROOTFS}/etc/bashrc" << 'BASHRC'
+# Window title: user@host:dir
+case "$TERM" in
+    xterm*|rxvt*|linux)
+        PROMPT_COMMAND='printf "\033]0;%s@%s:%s\007" "${USER}" "${HOSTNAME%%.*}" "${PWD/#$HOME/\~}"'
+        ;;
+esac
+
+# Enable color support
+export CLICOLOR=1
+export GCC_COLORS='error=01;31:warning=01;35:note=01;36:caret=01;32:locus=01:quote=01'
+
+# Nicer defaults
+shopt -s checkwinsize 2>/dev/null
+shopt -s globstar 2>/dev/null
+shopt -s nocaseglob 2>/dev/null
+BASHRC
+
+# /etc/os-release — standard FreeDesktop system identity
+cat > "${ROOTFS}/etc/os-release" << 'EOF'
+NAME="Crolaaso Linux"
+VERSION="0.1"
+ID=crolaaso
+ID_LIKE=linux
+VERSION_ID=0.1
+PRETTY_NAME="Crolaaso Linux 0.1"
+HOME_URL="https://github.com/PrasannaReddy0583/crolaaso-linux"
+BUG_REPORT_URL="https://github.com/PrasannaReddy0583/crolaaso-linux/issues"
+EOF
+
+# /etc/issue — pre-login banner (shown by agetty)
+cat > "${ROOTFS}/etc/issue" << 'EOF'
+
+    ██████╗██████╗  ██████╗ ██╗      █████╗  █████╗ ███████╗ ██████╗
+   ██╔════╝██╔══██╗██╔═══██╗██║     ██╔══██╗██╔══██╗██╔════╝██╔═══██╗
+   ██║     ██████╔╝██║   ██║██║     ███████║███████║███████╗██║   ██║
+   ██║     ██╔══██╗██║   ██║██║     ██╔══██║██╔══██║╚════██║██║   ██║
+   ╚██████╗██║  ██║╚██████╔╝███████╗██║  ██║██║  ██║███████║╚██████╔╝
+    ╚═════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝ ╚═════╝
+
+   Crolaaso Linux 0.1 — \n (\l)
+
+EOF
+
+# /etc/motd — shown after login
+cat > "${ROOTFS}/etc/motd" << 'EOF'
+
+  Welcome to Crolaaso Linux.
+  Built from scratch. Nothing wasted.
+
+  Quick reference:
+    iwctl               WiFi setup
+    ip a                Network info
+    htop                System monitor
+    nano                Text editor
+    reboot / poweroff   System control
+
+EOF
 
 # /etc/securetty
 cat > "${ROOTFS}/etc/securetty" << 'EOF'
